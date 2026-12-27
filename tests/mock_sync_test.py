@@ -71,6 +71,8 @@ class FakeBackend:
         self.login_mode = "ok"  # "ok" | "cancel"
         self.login_calls = 0
         self.login_timeouts: list[int | None] = []
+        self.import_calls: list[str] = []
+        self.import_ok = True
         self.visible_browser = False
         self.aborted = False
         self.shutdown_called = False
@@ -92,6 +94,13 @@ class FakeBackend:
             cancel_event.wait(5)
             return False
         time.sleep(0.05)
+        self.valid_session = True
+        return True
+
+    def import_session(self, text: str) -> bool:
+        self.import_calls.append(text)
+        if not self.import_ok:
+            raise TeraboxError("Terabox did not accept that session key.")
         self.valid_session = True
         return True
 
@@ -689,6 +698,67 @@ def test_login_uses_configured_wait(tmp: Path):
         check(any("Take your time" in m for m in msgs), f"reassuring sign-in log: {msgs[:4]}")
     finally:
         h.stop()
+
+
+@test
+def test_import_session_key_last_resort(tmp: Path):
+    from terabox_sync.terabox import SessionKeyError, parse_session_key
+
+    # Parsing: full header, single pair, bare value, Cookie: prefix, JSON export.
+    by_name = {c["name"]: c for c in parse_session_key("ndus=abc123; lang=en")}
+    check(set(by_name) == {"ndus", "lang"} and by_name["ndus"]["value"] == "abc123", f"cookie header parse: {list(by_name)}")
+    check(by_name["ndus"]["domain"] == ".terabox.com" and by_name["ndus"]["secure"], "cookie scoped to terabox")
+    check(parse_session_key("ndus=abc123")[0]["value"] == "abc123", "single name=value pair")
+    bare = parse_session_key("0123456789abcdef0123")
+    check(len(bare) == 1 and bare[0]["name"] == "ndus" and bare[0]["value"] == "0123456789abcdef0123", "bare value treated as ndus")
+    check(parse_session_key("Cookie: ndus=xyz; BAIDUID=q")[0]["value"] == "xyz", "Cookie: prefix stripped")
+    check(parse_session_key('{"cookies": [{"name": "ndus", "value": "jval"}]}')[0]["value"] == "jval", "JSON cookies list")
+    check(parse_session_key('{"ndus": "kval"}')[0]["value"] == "kval", "JSON name/value object")
+    for bad in ("", "   ", "hello world", "a=b; c=d", '[{"name": "", "value": "x"}]'):
+        try:
+            parse_session_key(bad)
+            check(False, f"bad session key accepted: {bad!r}")
+        except SessionKeyError:
+            pass
+
+    h = Harness(tmp / "keyok")
+    h.backend.valid_session = False
+    h.write("a.txt", b"alpha")
+    try:
+        h.start(wait_initial=False)
+        check(not h.engine.connected, "starts disconnected without a session")
+        h.engine.request_import_session("ndus=abc123; lang=en")
+        check(h.wait(lambda: h.backend.import_calls and not h.engine.login_active and h.engine.connected, 8), "session key connected")
+        check(h.backend.import_calls == ["ndus=abc123; lang=en"], f"key text passed through: {h.backend.import_calls}")
+        check(h.backend.valid_session, "backend session marked valid")
+        check(h.wait(lambda: h.remote.content(f"{h.remote_root}/a.txt") == b"alpha", 10), "sync starts after key import")
+        msgs = [l["message"] for l in h.logs()]
+        check(any("Checking your session key" in m for m in msgs), f"checking log: {msgs[:5]}")
+        check(any("connected with your session key" in m for m in msgs), f"success log: {msgs[:8]}")
+        toasts = [p for t, p in h.events if t == "toast"]
+        check(any(t.get("kind") == "success" and "Connected to Terabox" in t.get("message", "") for t in toasts), f"success toast: {toasts}")
+        check(h.last_state().get("connection", {}).get("login_method") == "", "login_method cleared after import")
+    finally:
+        h.stop()
+
+    h2 = Harness(tmp / "keybad")
+    h2.backend.valid_session = False
+    h2.backend.import_ok = False
+    try:
+        h2.start(wait_initial=False)
+        h2.engine.request_import_session("ndus=expired")
+        check(h2.wait(lambda: h2.backend.import_calls and not h2.engine.login_active and h2.engine._cmd_q.empty(), 8), "failed import settled")
+        check(not h2.engine.connected, "stays disconnected after a rejected key")
+        msgs = [l["message"] for l in h2.logs()]
+        check(any("Session key sign-in failed" in m and "did not accept" in m for m in msgs), f"failure log: {msgs[-4:]}")
+        toasts = [p for t, p in h2.events if t == "toast"]
+        check(any(t.get("kind") == "error" and "did not accept" in t.get("message", "") for t in toasts), f"error toast: {toasts}")
+        # Retrying with a good key afterwards still works.
+        h2.backend.import_ok = True
+        h2.engine.request_import_session("ndus=fresh")
+        check(h2.wait(lambda: h2.engine.connected and not h2.engine.login_active, 8), "retry with a fresh key connects")
+    finally:
+        h2.stop()
 
 
 @test

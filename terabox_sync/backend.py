@@ -46,6 +46,13 @@ class TeraboxBackend:
             self._mark_connected()
         return ok
 
+    def import_session(self, text: str) -> bool:
+        """Last-resort sign-in: adopt a Terabox cookie pasted by the user."""
+        ok = self.client.import_session(text)
+        if ok:
+            self._mark_connected()
+        return ok
+
     def sign_out(self) -> None:
         try:
             self.client.sign_out()

@@ -65,6 +65,10 @@ class AuthExpired(TeraboxError):
     """The stored Terabox session is missing or has expired."""
 
 
+class SessionKeyError(TeraboxError):
+    """A pasted Terabox session key was malformed or rejected by Terabox."""
+
+
 class RemoteNotFound(TeraboxError):
     """A remote folder could not be listed (usually because it does not exist yet)."""
 
@@ -178,6 +182,95 @@ def _free_local_port() -> int:
         return int(sock.getsockname()[1])
 
 
+SESSION_COOKIE_DOMAIN = ".terabox.com"
+
+
+def parse_session_key(text: str) -> list[dict]:
+    """Turn whatever the user pasted into Terabox cookies.
+
+    Accepts the bare ``ndus`` cookie value, a single ``ndus=...`` pair, a full
+    ``Cookie`` header (``a=b; c=d``), one cookie per line, a ``Cookie:`` prefix,
+    or a JSON cookie list/object exported by a browser extension.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        raise SessionKeyError("Paste your Terabox session key first.")
+    if len(raw) > 20000:
+        raise SessionKeyError("That text is too long to be a session key.")
+    if raw[:1] in ('"', "'") and raw[-1:] == raw[:1] and len(raw) > 2:
+        raw = raw[1:-1].strip()
+    if raw.lower().startswith("cookie:"):
+        raw = raw[7:].strip()
+
+    pairs: list[tuple[str, str]] = []
+    if raw[:1] in "[{":
+        try:
+            data = json.loads(raw)
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            if isinstance(data.get("cookies"), list):
+                data = data["cookies"]
+            elif "name" in data and "value" in data:
+                data = [data]
+            else:
+                data = [{"name": k, "value": v} for k, v in data.items() if isinstance(v, (str, int, float))]
+        if isinstance(data, list):
+            for item in data:
+                if isinstance(item, dict) and item.get("name") and item.get("value") not in (None, ""):
+                    pairs.append((str(item["name"]).strip(), str(item["value"]).strip()))
+
+    if not pairs:
+        chunks: list[str] = []
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if line.lower().startswith("cookie:"):
+                line = line[7:].strip()
+            chunks.extend(part.strip() for part in line.split(";"))
+        for chunk in chunks:
+            if "=" not in chunk:
+                continue
+            name, value = chunk.split("=", 1)
+            name = name.strip()
+            value = value.strip().strip('"')
+            if name and value and name.lower() not in ("cookie", "set-cookie"):
+                pairs.append((name, value))
+
+    if not pairs:
+        # Most people copy just the cookie value. Treat a single token as ndus.
+        token = raw.replace("\r", "").replace("\n", "").strip()
+        if token and " " not in token and "=" not in token and len(token) >= 8:
+            pairs = [("ndus", token)]
+
+    ordered: dict[str, str] = {}
+    for name, value in pairs:
+        if name and value:
+            ordered[name] = value  # keep the last occurrence of a repeated cookie
+    if not ordered:
+        raise SessionKeyError(
+            "That doesn't look like a Terabox session key. Copy the value of the `ndus` cookie, "
+            "or the whole Cookie header, from a browser where you are signed in to terabox.com."
+        )
+    if not any(name.lower() == "ndus" for name in ordered):
+        raise SessionKeyError(
+            "That key is missing the Terabox `ndus` cookie. Copy the value of `ndus` (or the whole "
+            "Cookie header) from terabox.com while you are signed in."
+        )
+    return [
+        {
+            "name": name,
+            "value": value,
+            "domain": SESSION_COOKIE_DOMAIN,
+            "path": "/",
+            "secure": True,
+            "httpOnly": name in ("ndus", "BDUSS", "STOKEN", "PTOKEN"),
+        }
+        for name, value in ordered.items()
+    ]
+
+
 class TeraboxClient:
     def __init__(self, profile_dir: Path | str, visible_browser: bool = False):
         self.profile_dir = Path(profile_dir)
@@ -236,7 +329,9 @@ class TeraboxClient:
             "--disable-background-timer-throttling",
             "--disable-backgrounding-occluded-windows",
             "--disable-renderer-backgrounding",
-            "--disable-features=Translate,MediaRouter,OptimizationHints,CalculateNativeWinOcclusion",
+            # ChromeRootStoreUsed off avoids ERR_CERT_VERIFIER_CHANGED on fresh
+            # profiles (CDN scripts otherwise fail to load and the page hangs).
+            "--disable-features=ChromeRootStoreUsed,Translate,MediaRouter,OptimizationHints,CalculateNativeWinOcclusion",
             "--disable-popup-blocking",
         ]
         if headless:
@@ -249,6 +344,9 @@ class TeraboxClient:
             locale="en-US",
             accept_downloads=False,
             ignore_default_args=["--enable-automation"],
+            # Bound each browser attempt so a stalled launch falls through to the
+            # next installed browser instead of hanging for minutes.
+            timeout=45000,
         )
         if headless:
             major = _chrome_major_version()
@@ -401,6 +499,54 @@ class TeraboxClient:
         except AuthExpired:
             return False
 
+    def import_session(self, text: str) -> bool:
+        """Adopt a Terabox session pasted by the user (the ``ndus`` cookie or Cookie header).
+
+        This is the last-resort sign-in for when the sign-in window cannot be
+        completed. The cookies are written into the app's private browser
+        profile and then verified against Terabox before success is reported.
+        Raises :class:`SessionKeyError` with a plain-English reason on failure.
+        """
+        cookies = parse_session_key(text)
+        self.close()
+        try:
+            self._launch(headless=self._want_headless(), block_assets=False)
+        except Exception as exc:
+            raise SessionKeyError(f"Could not start Chrome to check the session key: {exc}") from exc
+        ctx = self._ctx
+        page = self._page
+        if ctx is None or page is None:
+            self.close()
+            raise SessionKeyError("Chrome could not open a tab to check the session key.")
+        try:
+            try:
+                ctx.clear_cookies()
+            except Exception:
+                pass
+            try:
+                ctx.add_cookies(cookies)
+            except Exception as exc:
+                raise SessionKeyError(f"Chrome could not store that session key: {exc}") from exc
+            try:
+                self._ensure_main()
+            except AuthExpired as exc:
+                try:
+                    ctx.clear_cookies()
+                except Exception:
+                    pass
+                raise SessionKeyError(
+                    "Terabox did not accept that session key. It may have expired or been copied "
+                    "incompletely. Sign in at terabox.com in your normal browser, copy a fresh "
+                    "`ndus` cookie, and try again."
+                ) from exc
+            return True
+        except Exception:
+            try:
+                self.close()
+            except Exception:
+                pass
+            raise
+
     def login_interactive(self, cancel_event, timeout_s: Optional[int] = None) -> bool:
         """Open a real, visible Chrome window so the user can sign in at their own pace.
 
@@ -439,7 +585,10 @@ class TeraboxClient:
             "--remote-debugging-address=127.0.0.1",
             "--no-first-run",
             "--no-default-browser-check",
-            "--disable-features=Translate,MediaRouter",
+            # A brand-new Chrome profile otherwise fails the Windows certificate
+            # check for Terabox's CDN scripts (ERR_CERT_VERIFIER_CHANGED), which
+            # leaves the login page half-loaded and Google sign-in stuck.
+            "--disable-features=ChromeRootStoreUsed,Translate,MediaRouter",
             "--window-size=1280,880",
             MAIN_URL,
         ]

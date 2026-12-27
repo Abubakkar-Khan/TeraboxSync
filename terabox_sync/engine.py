@@ -282,6 +282,7 @@ class SyncEngine:
         self.connected = False
         self.paused = False
         self.login_active = False
+        self.login_method = ""  # "browser" while the Chrome window is open, "key" while checking a pasted cookie
         self.login_cancel = threading.Event()
         self.busy = False
         self.phase = "idle"
@@ -387,6 +388,8 @@ class SyncEngine:
             self._auto_connect(initial=True)
         elif name == "connect":
             self._do_login()
+        elif name == "import_session":
+            self._do_import_session(cmd[1] if len(cmd) > 1 else "")
         elif name == "cancel_login":
             self.login_cancel.set()
         elif name == "sign_out":
@@ -581,6 +584,7 @@ class SyncEngine:
             return
         with self._lock:
             self.login_active = True
+            self.login_method = "browser"
             self.login_cancel.clear()
             self.phase = "connecting"
             self.current = ""
@@ -601,6 +605,7 @@ class SyncEngine:
         finally:
             with self._lock:
                 self.login_active = False
+                self.login_method = ""
         if ok and not self.login_cancel.is_set():
             try:
                 ok = bool(self.backend.ensure_connected())
@@ -628,6 +633,48 @@ class SyncEngine:
             self.log("warn", "Sign-in was not completed. Click Connect Terabox to try again.")
         self._emit_state(force=True)
 
+    def _do_import_session(self, text: str) -> None:
+        """Adopt a session cookie pasted by the user (last-resort sign-in)."""
+        if self.login_active:
+            return
+        with self._lock:
+            self.login_active = True
+            self.login_method = "key"
+            self.login_cancel.clear()
+            self.phase = "connecting"
+            self.current = ""
+        self.log("info", "Checking your session key with Terabox…")
+        self._emit_state(force=True)
+        ok = False
+        error: Optional[str] = None
+        try:
+            ok = bool(self.backend.import_session(text))
+            if ok:
+                ok = bool(self.backend.ensure_connected())
+                if not ok:
+                    error = "Terabox did not keep that session. Try copying a fresh `ndus` cookie."
+        except Exception as exc:
+            error = str(exc) or "That session key was not accepted by Terabox."
+            logger.warning("Session key sign-in failed: %s", exc)
+        finally:
+            with self._lock:
+                self.login_active = False
+                self.login_method = ""
+                self.phase = "idle"
+                self.connected = bool(ok)
+        if ok:
+            self.last_error = ""
+            self.log("success", "Terabox account connected with your session key.")
+            self._emit_raw("toast", {"kind": "success", "message": "Connected to Terabox"})
+            if self._has_root() and not self.paused:
+                self._retry_at = 0.0
+                self._queue(("run_pass", True, "connect"))
+        else:
+            msg = error or "That session key was not accepted by Terabox."
+            self.log("error", f"Session key sign-in failed: {msg}")
+            self._emit_raw("toast", {"kind": "error", "message": msg})
+        self._emit_state(force=True)
+
     def _handle_auth_expired(self, message: str) -> None:
         with self._lock:
             self.connected = False
@@ -643,6 +690,12 @@ class SyncEngine:
     # ------------------------------------------------------------------ user actions
     def request_connect(self) -> None:
         self._queue(("connect",))
+
+    def request_import_session(self, text: str) -> None:
+        # If the sign-in window is open, close it first; the queued import runs right after.
+        if self.login_active:
+            self.login_cancel.set()
+        self._queue(("import_session", str(text or "")))
 
     def request_cancel_login(self) -> None:
         self.login_cancel.set()
@@ -796,6 +849,7 @@ class SyncEngine:
             "connection": {
                 "connected": self.connected,
                 "login_active": self.login_active,
+                "login_method": self.login_method,
                 "has_saved_session": self.backend.has_saved_session(),
                 "visible_browser": bool(cfg.get("visible_browser")),
             },

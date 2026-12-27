@@ -78,7 +78,7 @@ def main() -> int:
         }
       })
     };
-    """ % json.dumps({"ui_ready": s0, "get_state": s0, "choose_folder": {"ok": True, "path": "C:\\\\Users\\\\Alex\\\\Documents\\\\Projects"}}, ensure_ascii=False)
+    """ % json.dumps({"ui_ready": s0, "get_state": s0, "choose_folder": {"ok": True, "path": "C:\\\\Users\\\\Alex\\\\Documents\\\\Projects"}, "import_session": {"ok": True}}, ensure_ascii=False)
 
     problems: list[str] = []
     with sync_playwright() as p:
@@ -106,6 +106,11 @@ def main() -> int:
             if not cond:
                 problems.append(msg)
 
+        # 0. Brand: dot-matrix wordmark spells TERABOX SYNC and drives the animated sweep.
+        expect(page.locator("#brandMark svg").get_attribute("aria-label") == "TERABOX SYNC", "topbar wordmark reads TERABOX SYNC")
+        expect(page.locator("#brandMark .wm-dot").count() > 100, f"wordmark dots rendered, got {page.locator('#brandMark .wm-dot').count()}")
+        expect(page.locator(".brand-icon svg").count() == 1, "theme brand icon present in the top bar")
+
         # 1. Onboarding -> choose folder
         expect(text("#heroTitle") == "Mirror a folder to Terabox", f"onboarding title, got {text('#heroTitle')!r}")
         expect(text("#btnPrimary") == "Choose folder", f"primary label, got {text('#btnPrimary')!r}")
@@ -130,6 +135,37 @@ def main() -> int:
         page.click("#btnConnect")
         page.wait_for_timeout(150)
         expect(len(calls("connect_terabox")) == 1, "connect_terabox called")
+
+        # 2b. Session key fallback (last-resort sign-in)
+        expect(page.locator("#btnSessionKey").is_visible(), "session key link shown while not connected")
+        page.click("#btnSessionKey")
+        page.wait_for_timeout(200)
+        expect(page.locator("#sessionModal").is_visible(), "session key modal visible")
+        page.click("#btnSessionConnect")
+        page.wait_for_timeout(120)
+        expect(len(calls("import_session")) == 0, "empty key never calls the API")
+        expect(page.locator("#sessionKeyError").is_visible() and "Paste your Terabox session key" in text("#sessionKeyError"), f"inline error: {text('#sessionKeyError')!r}")
+        page.fill("#sessionKeyInput", "ndus=abc123; lang=en")
+        expect(not page.locator("#sessionKeyError").is_visible(), "typing clears the session key error")
+        page.click("#btnSessionConnect")
+        page.wait_for_timeout(200)
+        imported = calls("import_session")
+        expect(len(imported) == 1 and imported[0][1] == "ndus=abc123; lang=en", f"import_session payload: {imported}")
+        expect(not page.locator("#sessionModal").is_visible(), "session key modal closes after submit")
+        expect("Checking your session key" in text("#toastStack"), f"checking toast: {text('#toastStack')!r}")
+        page.click("#btnSessionKey")
+        page.wait_for_timeout(150)
+        expect(page.input_value("#sessionKeyInput") == "", "session key input cleared on reopen")
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(120)
+        expect(not page.locator("#sessionModal").is_visible(), "Escape closes the session key modal")
+
+        # While a pasted key is being verified the draft shows a dedicated checking state.
+        s_key = with_folder(revision=2, connection={"connected": False, "login_active": True, "login_method": "key", "has_saved_session": False})
+        push(s_key)
+        expect(text("#heroTitle") == "Checking your session key…", f"key checking title, got {text('#heroTitle')!r}")
+        expect(not page.locator("#btnPrimary").is_visible() and not page.locator("#btnSessionKey").is_visible(), "hero action and key link hidden while checking key")
+        expect(text("#accountBadge") == "Checking key…", f"key checking badge, got {text('#accountBadge')!r}")
 
         # 3. Login in progress -> cancel
         s = with_folder(revision=3, connection={"connected": False, "login_active": True, "has_saved_session": True})
@@ -207,6 +243,7 @@ def main() -> int:
         push(s)
         expect(text("#heroTitle") == "Everything is in sync", f"in-sync title, got {text('#heroTitle')!r}")
         expect(text("#connPillText") == "Connected", f"pill connected, got {text('#connPillText')!r}")
+        expect(not page.locator("#btnSessionKey").is_visible(), "session key link hidden once connected")
         expect(not page.locator("#progressArea").is_visible(), "progress hidden in sync")
         expect("Last synced" in text("#heroLast"), f"last synced line: {text('#heroLast')!r}")
         expect(page.title() == "In sync · Terabox Sync", f"title in sync: {page.title()!r}")

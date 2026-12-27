@@ -31,6 +31,15 @@ dashboard (PHI design language: ink, warm paper, one signal red).
   Chrome window (no automation flags), so Google, email or phone sign-in works
   just like your everyday browser. The app waits for you to finish (30 minutes
   by default) and only watches for the session; it never rushes the page.
+  Fresh Chrome profiles need a fix for a Windows certificate-check quirk
+  (`ChromeRootStoreUsed` is disabled) that otherwise leaves Terabox's login
+  scripts half-loaded with the page stuck on a loading spinner.
+- **Last-resort session key** – if the sign-in window still can't complete
+  (blocked popup, Google refusing the browser, etc.), click **Use a session
+  key**, paste the `ndus` cookie value from a browser where terabox.com is
+  already signed in, and the app adopts that session. The key is verified with
+  Terabox before it is accepted and is stored only in the app's private browser
+  profile.
 - **Human-like pace** – files are uploaded strictly one at a time with random
   waits in between, plus small pauses before folders/deletes and a longer
   breather after each batch. Three presets (Gentle, Balanced, Brisk) or custom
@@ -52,6 +61,24 @@ dashboard (PHI design language: ink, warm paper, one signal red).
    default — press **Sync Now** to skip it); afterwards changes are uploaded as
    they happen, one file at a time. The browser used for syncing runs hidden in
    the background.
+
+### If the sign-in window gets stuck
+
+Normally the Chrome window loads terabox.com fully and you sign in as usual.
+If it ever hangs half-loaded or Google/email sign-in refuses to finish, use the
+manual fallback:
+
+1. Open **terabox.com** in your everyday browser and sign in there.
+2. Press **F12** → **Application** → **Cookies** → `https://www.terabox.com`
+   (Chrome) or **Storage** → **Cookies** (Firefox/Edge).
+3. Copy the value of the cookie named **`ndus`**.
+4. In Terabox Sync click **Use a session key**, paste the value (or the whole
+   `Cookie` header / a JSON cookie export) and press **Connect with key**.
+   The app checks it with Terabox and starts syncing right away.
+
+Treat the `ndus` value like a password: anyone who has it can open your Terabox
+account. To revoke it, sign out of Terabox in that browser or use **Sign out**
+in the app.
 
 Your Terabox mirror is at **https://www.terabox.com/main?category=all** under
 `TeraboxSync / <your folder name>` (the *Open* button on the Terabox row jumps
@@ -166,7 +193,7 @@ terabox_sync/
   tray.py         System tray icon + menu (pystray)
   web/            Dashboard UI (index.html, style.css, app.js, fonts.css – vanilla HTML/CSS/JS, fonts embedded for file:// previews)
 tests/
-  mock_sync_test.py   Engine tests against an in-memory fake Terabox (12 scenarios, incl. pace presets/bounds, pacing gaps/breaks/pause and login wait)
+  mock_sync_test.py   Engine tests against an in-memory fake Terabox (13 scenarios, incl. pace presets/bounds, pacing gaps/breaks/pause, login wait and session-key sign-in)
   ui_bridge_test.py   Real UI driven against a mocked pywebview bridge (headless Chrome)
   screenshot_ui.py    Renders UI states in demo mode to inspect/ui_<mode>.png
   app_smoke_test.py   Starts the real desktop window, checks the rendered UI, close-to-tray and clean quit
@@ -192,7 +219,8 @@ The UI files can be previewed in any browser with `index.html?demo=insync`
   Chrome (or Edge) directly — a plain browser window with a local DevTools port,
   no Playwright automation switches — and attaches over CDP only to notice when
   the Terabox session goes live. Afterwards the same profile is driven headless
-  by Playwright.
+  by Playwright. The manual session key path writes the pasted cookies into that
+  same profile and verifies them through the same page bootstrap token check.
 - **Pacing:** every remote action passes through an interruptible pacer: a
   random gap before each upload, a short gap before folder creation, deletes and
   replacements, and a longer random break after each batch. Waits are sliced

@@ -14,7 +14,18 @@
   <div class="app">
     <header class="topbar">
       <div class="brand">
-        <div class="brand-mark" id="brandMark" aria-hidden="true"></div>
+        <span class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="28" height="28">
+            <rect x="0.75" y="0.75" width="22.5" height="22.5" rx="6.4" fill="var(--phi-paper)" stroke="var(--phi-edge)" stroke-width="1.2"/>
+            <g fill="none" stroke="var(--phi-ink)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" transform="translate(3.1 3.4) scale(0.74)">
+              <path d="M12 13v8"/>
+              <path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/>
+              <path d="m8 17 4-4 4 4"/>
+            </g>
+            <circle cx="18.7" cy="6.1" r="2.15" fill="var(--phi-red)" stroke="var(--phi-paper)" stroke-width="1.3"/>
+          </svg>
+        </span>
+        <div class="brand-mark" id="brandMark" role="img" aria-label="TERABOX SYNC"></div>
         <span class="brand-rule" aria-hidden="true"></span>
         <span class="brand-sub">Folder mirror</span>
       </div>
@@ -120,6 +131,7 @@
               <div class="account-text" id="accountText">Connect your Terabox account once. The sign-in is remembered on this PC and reused in the background.</div>
               <div class="account-actions">
                 <button class="btn btn-secondary" id="btnConnect">Connect Terabox</button>
+                <button class="btn btn-text" id="btnSessionKey" title="Last resort: paste a Terabox session cookie">Use a session key</button>
                 <button class="btn btn-text" id="btnSignOut" hidden>Sign out</button>
               </div>
             </div>
@@ -321,6 +333,35 @@
         <div class="spacer"></div>
         <button class="btn btn-ghost" id="btnCancelSettings">Cancel</button>
         <button class="btn btn-primary" id="btnSaveSettings">Save changes</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Session key modal (last-resort sign-in) -->
+  <div class="modal-backdrop" id="sessionModal" hidden>
+    <div class="modal modal-session" role="dialog" aria-modal="true" aria-labelledby="sessionTitle">
+      <div class="modal-head">
+        <div>
+          <div class="modal-title" id="sessionTitle">Connect with a session key</div>
+          <div class="modal-sub">A last-resort sign-in for when the Chrome window cannot finish Google, email or phone sign-in.</div>
+        </div>
+        <button class="icon-btn" id="btnCloseSession" aria-label="Close session key dialog"></button>
+      </div>
+      <div class="modal-body">
+        <div class="session-steps">
+          <div class="session-step"><span class="step-badge">1</span><div>Open <b>terabox.com</b> in your everyday browser and sign in as usual.</div></div>
+          <div class="session-step"><span class="step-badge">2</span><div>Press <kbd>F12</kbd>, open <b>Application</b> → <b>Cookies</b> → <code>https://www.terabox.com</code>.</div></div>
+          <div class="session-step"><span class="step-badge">3</span><div>Copy the value of the cookie named <code>ndus</code> and paste it below. A full <code>Cookie</code> header or a JSON cookie export works too.</div></div>
+        </div>
+        <label class="field-label" for="sessionKeyInput">Session key</label>
+        <textarea id="sessionKeyInput" class="session-input" rows="3" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="ndus=…  or just the cookie value"></textarea>
+        <div class="field-help">The key is stored only in this PC's private browser profile and sent only to Terabox — never to anyone else. Treat it like a password: anyone who has it can open your Terabox account. To revoke it later, sign out of Terabox in your browser or use Sign out in this app.</div>
+        <div class="session-error" id="sessionKeyError" role="alert" hidden></div>
+      </div>
+      <div class="modal-foot">
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" id="btnSessionCancel">Cancel</button>
+        <button class="btn btn-primary" id="btnSessionConnect">Connect with key</button>
       </div>
     </div>
   </div>

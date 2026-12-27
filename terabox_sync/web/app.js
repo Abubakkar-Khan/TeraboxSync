@@ -251,7 +251,8 @@
     });
   }
 
-  // Dot-matrix wordmark "TERABOX_" with a red beat cursor (PHI WordMark).
+  // Dot-matrix wordmark "TERABOX SYNC": dots cascade in once, then a single red
+  // signal pixel walks the word left to right and rests between sweeps (PHI WordMark).
   const WORDMARK_GLYPHS = {
     T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
     E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
@@ -260,60 +261,89 @@
     B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
     O: ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
     X: ['10001', '10001', '01010', '00100', '01010', '10001', '10001'],
-    _: ['00000', '00000', '00000', '00000', '00000', '00000', '11111'],
+    S: ['01111', '10000', '10000', '01111', '00001', '00001', '11110'],
+    Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+    N: ['10001', '11001', '10101', '10101', '10101', '10011', '10001'],
+    C: ['01110', '10001', '10000', '10000', '10000', '10001', '01110'],
   };
-  const DOT_BEATS = [0, 1, 2, 3, 4, 5, 5, 5];
   let wordmarkTimer = 0;
 
   function renderWordmark(text) {
     const host = $('brandMark');
     if (!host) return;
-    const chars = String(text).toUpperCase().split('').filter((c) => WORDMARK_GLYPHS[c]);
-    const step = 3.4;
-    const r = 1.28;
+    clearInterval(wordmarkTimer);
+    wordmarkTimer = 0;
+    host.classList.remove('wm-anim');
+
+    const step = 3.25;
+    const r = 1.22;
     const pad = 1.6;
-    const cols = chars.length * 6 - 1;
-    const width = (cols - 1) * step + pad * 2;
-    const height = 6 * step + pad * 2;
-    let body = '';
-    const cursor = [];
-    chars.forEach((ch, ci) => {
+    const wordGap = 3;
+    const placed = [];
+    let col = 0;
+    let maxCol = 0;
+    for (const ch of String(text).toUpperCase()) {
       const rows = WORDMARK_GLYPHS[ch];
-      const x0 = ci * 6;
+      if (!rows) { col += wordGap; continue; }
       for (let row = 0; row < 7; row++) {
-        for (let col = 0; col < 5; col++) {
-          if (rows[row][col] !== '1') continue;
-          const cx = pad + (x0 + col) * step;
-          const cy = pad + row * step;
-          if (ch === '_') cursor.push([cx, cy]);
-          else body += `<circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${r}" style="fill:var(--phi-ink)"/>`;
+        for (let c = 0; c < 5; c++) {
+          if (rows[row][c] !== '1') continue;
+          placed.push({ col: col + c, row, delay: Math.round((col + c) * 11 + row * 15) });
+          if (col + c > maxCol) maxCol = col + c;
         }
       }
+      col += 6;
+    }
+    const width = maxCol * step + pad * 2;
+    const height = 6 * step + pad * 2;
+    placed.forEach((d) => {
+      d.cx = pad + d.col * step;
+      d.cy = pad + d.row * step;
     });
-    const cursorSvg = cursor.map(([cx, cy]) => `<circle class="wm-cursor" cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${r}" style="fill:var(--phi-line)"/>`).join('');
-    host.innerHTML = `<svg width="${width.toFixed(1)}" height="${height.toFixed(1)}" viewBox="0 0 ${width.toFixed(1)} ${height.toFixed(1)}" role="img" aria-label="${esc(text)}"><title>${esc(text)}</title>${body}${cursorSvg}</svg>`;
+    const dotsSvg = placed.map((d) =>
+      `<circle class="wm-dot" cx="${d.cx.toFixed(2)}" cy="${d.cy.toFixed(2)}" r="${r}" style="fill:var(--phi-ink);--d:${d.delay}"/>`
+    ).join('');
+    host.innerHTML = `<svg width="${width.toFixed(1)}" height="${height.toFixed(1)}" viewBox="0 0 ${width.toFixed(1)} ${height.toFixed(1)}" role="img" aria-label="${esc(text)}"><title>${esc(text)}</title>${dotsSvg}</svg>`;
+    if (reduceMotion() || !placed.length) return;
 
-    clearInterval(wordmarkTimer);
-    const dots = Array.from(host.querySelectorAll('.wm-cursor'));
-    if (!dots.length) return;
-    const inkLine = cssColor('--phi-line');
-    const inkRed = cssColor('--phi-red');
-    const apply = (beat) => {
-      const lit = DOT_BEATS[beat % DOT_BEATS.length];
-      dots.forEach((d, i) => {
-        const on = i < lit;
-        d.style.fill = on ? inkRed : inkLine;
-        d.setAttribute('r', on && i === lit - 1 ? (r * 1.32).toFixed(2) : String(r));
-      });
+    // One-time dot cascade (CSS handles the stagger through --d).
+    void host.offsetWidth;
+    host.classList.add('wm-anim');
+
+    const dots = Array.from(host.querySelectorAll('.wm-dot'));
+    const ink = cssColor('--phi-ink');
+    const red = cssColor('--phi-red');
+    const span = maxCol + 1 + 20; // sweep + a quiet rest before it loops
+    let phase = 0;
+    let lit = [];
+    const clearLit = () => {
+      for (const item of lit) {
+        item.el.setAttribute('r', String(r));
+        if (item.wasRed) item.el.style.fill = ink;
+      }
+      lit = [];
     };
-    if (reduceMotion()) { apply(5); return; }
-    let beat = 0;
-    apply(beat);
+    const paint = () => {
+      clearLit();
+      const head = phase - 10;
+      if (head < 0 || head > maxCol) return;
+      const crestRow = phase % 7;
+      for (let i = 0; i < placed.length; i++) {
+        const d = placed[i];
+        if (d.col !== head && d.col !== head - 1) continue;
+        const el = dots[i];
+        const isCrest = d.col === head && d.row === crestRow;
+        const scale = isCrest ? 1.6 : d.col === head ? 1.22 : 1.08;
+        el.setAttribute('r', (r * scale).toFixed(2));
+        if (isCrest) el.style.fill = red;
+        lit.push({ el, wasRed: isCrest });
+      }
+    };
     wordmarkTimer = setInterval(() => {
       if (document.hidden) return;
-      beat = (beat + 1) % DOT_BEATS.length;
-      apply(beat);
-    }, 190);
+      phase = (phase + 1) % span;
+      paint();
+    }, 105);
   }
 
   // ------------------------------------------------------------------ view model
@@ -378,6 +408,15 @@
         v.tone = 'warn';
         break;
       case 'login':
+        if (conn.login_method === 'key') {
+          v.eyebrow = 'CHECKING KEY';
+          v.title = 'Checking your session key…';
+          v.sub = 'Terabox is confirming the key with your account. This takes a few seconds.';
+          v.progress = { indeterminate: true, value: 0, label: 'Connecting to Terabox…', pct: '' };
+          v.tone = 'busy';
+          v.showStats = false;
+          break;
+        }
         v.eyebrow = 'SIGNING IN';
         v.title = 'Finish signing in to Terabox';
         v.sub = 'A Chrome window is open. Sign in there — this screen updates by itself as soon as you’re done.';
@@ -667,6 +706,7 @@
     const badge = $('accountBadge');
     const text = $('accountText');
     const btnC = $('btnConnect');
+    const btnKey = $('btnSessionKey');
     const btnOut = $('btnSignOut');
 
     if (conn.connected) {
@@ -676,16 +716,21 @@
       badge.textContent = 'Connected';
       text.textContent = 'Signed in on this PC. Terabox Sync reuses your secure browser session in the background — no need to sign in each time.';
       btnC.hidden = true;
+      btnKey.hidden = true;
       btnOut.hidden = false;
       if (btnOut.dataset.armed !== '1') btnOut.textContent = 'Sign out';
     } else if (conn.login_active) {
+      const byKey = conn.login_method === 'key';
       step.className = 'step-badge active';
       step.textContent = '2';
       badge.className = 'badge warn';
-      badge.textContent = 'Signing in…';
-      text.textContent = 'Finish signing in in the Chrome window that just opened. This card updates automatically.';
-      btnC.hidden = false;
-      btnC.innerHTML = `${icon('x')}<span>Cancel</span>`;
+      badge.textContent = byKey ? 'Checking key…' : 'Signing in…';
+      text.textContent = byKey
+        ? 'Confirming your session key with Terabox. This takes a few seconds.'
+        : 'Finish signing in in the Chrome window that just opened. This card updates automatically.';
+      btnC.hidden = byKey;
+      if (!byKey) btnC.innerHTML = `${icon('x')}<span>Cancel</span>`;
+      btnKey.hidden = true;
       btnOut.hidden = true;
     } else {
       const saved = !!conn.has_saved_session;
@@ -698,6 +743,7 @@
         : 'Connect your Terabox account once. The sign-in is remembered on this PC and reused in the background.';
       btnC.hidden = false;
       btnC.innerHTML = `${icon('cloud')}<span>${saved ? 'Reconnect Terabox' : 'Connect Terabox'}</span>`;
+      btnKey.hidden = false;
       btnOut.hidden = true;
       if (btnOut.dataset.armed === '1') {
         btnOut.dataset.armed = '';
@@ -857,6 +903,68 @@
       setTimeout(refreshState, 350);
     } catch (err) {
       showToast(errText(err), 'error');
+    }
+  }
+
+  // ------------------------------------------------------------------ session key modal (last-resort sign-in)
+  function setSessionError(message) {
+    const el = $('sessionKeyError');
+    const input = $('sessionKeyInput');
+    if (!el || !input) return;
+    el.textContent = message || '';
+    el.hidden = !message;
+    input.classList.toggle('invalid', !!message);
+  }
+
+  function openSessionModal() {
+    const modal = $('sessionModal');
+    if (!modal) return;
+    $('sessionKeyInput').value = '';
+    setSessionError('');
+    const btn = $('btnSessionConnect');
+    btn.disabled = false;
+    btn.textContent = 'Connect with key';
+    modal.hidden = false;
+    setTimeout(() => { try { $('sessionKeyInput').focus(); } catch (e) {} }, 70);
+  }
+
+  function closeSessionModal() {
+    const modal = $('sessionModal');
+    if (!modal || modal.hidden) return;
+    modal.hidden = true;
+    setSessionError('');
+    const btn = $('btnSessionConnect');
+    btn.disabled = false;
+    btn.textContent = 'Connect with key';
+  }
+
+  async function submitSessionKey() {
+    const input = $('sessionKeyInput');
+    const raw = String(input.value || '').trim();
+    if (!raw) {
+      setSessionError('Paste your Terabox session key first.');
+      try { input.focus(); } catch (e) {}
+      return;
+    }
+    const btn = $('btnSessionConnect');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = 'Connecting…';
+    try {
+      const res = await callApi('import_session', raw);
+      if (!res || !res.ok) {
+        setSessionError((res && res.error) || 'That session key could not be used.');
+        btn.disabled = false;
+        btn.textContent = 'Connect with key';
+        return;
+      }
+      closeSessionModal();
+      showToast('Checking your session key with Terabox…', 'info');
+      await refreshState();
+    } catch (err) {
+      setSessionError(errText(err));
+      btn.disabled = false;
+      btn.textContent = 'Connect with key';
     }
   }
 
@@ -1052,9 +1160,10 @@
 
   // ------------------------------------------------------------------ static icons & bindings
   function injectStaticIcons() {
-    renderWordmark('TERABOX_');
+    renderWordmark('TERABOX SYNC');
     $('btnSettings').innerHTML = icon('settings');
     $('btnCloseSettings').innerHTML = icon('x');
+    $('btnCloseSession').innerHTML = icon('x');
     $('iconLocal').innerHTML = icon('monitor');
     $('iconRemote').innerHTML = icon('cloud');
   }
@@ -1111,6 +1220,17 @@
     $('btnSecondary').addEventListener('click', () => runAction($('btnSecondary').dataset.action));
     $('btnConnect').addEventListener('click', connectAction);
 
+    // Session key (last-resort sign-in)
+    $('btnSessionKey').addEventListener('click', openSessionModal);
+    $('btnCloseSession').addEventListener('click', closeSessionModal);
+    $('btnSessionCancel').addEventListener('click', closeSessionModal);
+    $('btnSessionConnect').addEventListener('click', submitSessionKey);
+    $('sessionModal').addEventListener('mousedown', (e) => { if (e.target === $('sessionModal')) closeSessionModal(); });
+    $('sessionKeyInput').addEventListener('input', () => setSessionError(''));
+    $('sessionKeyInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submitSessionKey(); }
+    });
+
     $('btnSignOut').addEventListener('click', () => armButton($('btnSignOut'), 'Confirm sign out?', doSignOut));
     $('btnSignOut2').addEventListener('click', () => armButton($('btnSignOut2'), 'Click again to confirm', doSignOut));
 
@@ -1134,7 +1254,9 @@
     });
 
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !$('settingsModal').hidden) closeSettings();
+      if (e.key !== 'Escape') return;
+      if (!$('sessionModal').hidden) closeSessionModal();
+      else if (!$('settingsModal').hidden) closeSettings();
     });
 
     bindSparkPresses();
@@ -1301,7 +1423,7 @@
           S.setup = Object.assign({}, S.setup, { remote_base: values.remote_base || '/TeraboxSync', remote_root: `${(values.remote_base || '/TeraboxSync').replace(/\/+$/, '')}/${name2}` });
           return resolve({ ok: true, settings: S.config, changed_remote: false, autostart_failed: false });
         }
-        if (name === 'choose_folder' || name === 'connect_terabox' || name === 'cancel_login') {
+        if (name === 'choose_folder' || name === 'connect_terabox' || name === 'cancel_login' || name === 'import_session') {
           showToast('This is a preview — actions are disabled in demo mode.', 'info');
           return resolve({ ok: false });
         }

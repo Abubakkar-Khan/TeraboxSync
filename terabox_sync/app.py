@@ -332,6 +332,14 @@ class Api:
         self._app.engine.request_connect()
         return {"ok": True}
 
+    def import_session(self, text: Any) -> dict:
+        if not isinstance(text, str) or not text.strip():
+            return {"ok": False, "error": "Paste your Terabox session key first."}
+        if len(text) > 20000:
+            return {"ok": False, "error": "That text is too long to be a session key."}
+        self._app.engine.request_import_session(text.strip())
+        return {"ok": True}
+
     def cancel_login(self) -> dict:
         self._app.engine.request_cancel_login()
         return {"ok": True}

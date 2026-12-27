@@ -11,19 +11,22 @@ def make_icon_image(size: int = ICON_SIZE):
     """Draw the PHI-style app mark: warm-paper tile, ink cloud with upload arrow, one red signal dot."""
     from PIL import Image, ImageDraw
 
-    # PHI light tokens (paper ground, ink glyph, single red signal).
-    bg = (240, 239, 235, 255)
-    ink = (23, 23, 23, 255)
-    red = (229, 57, 53, 255)
-    edge = (196, 194, 186, 255)
+    # Warm-paper PHI tokens, matching the in-app brand mark and primary buttons.
+    bg = (252, 251, 249, 255)      # --phi-paper tile
+    ink = (23, 23, 23, 255)        # --phi-ink cloud
+    red = (229, 57, 53, 255)       # --phi-red signal LED
+    edge = (207, 205, 198, 255)    # --phi-edge hairline
+    cell = (233, 231, 225, 255)    # --phi-cell inner hairline
 
     # Draw large, then downsample once so small tray sizes stay crisp.
     W = 512
     img = Image.new("RGBA", (W, W), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
 
-    # Warm-paper tile with a hairline edge (reads on both dark and light taskbars).
+    # Warm-paper tile with a hairline edge and an inset second rule (reads on dark and light taskbars).
     d.rounded_rectangle((10, 10, W - 11, W - 11), radius=int(W * 0.225), fill=bg, outline=edge, width=7)
+    d.rounded_rectangle((int(W * 0.055), int(W * 0.055), W - int(W * 0.055) - 1, W - int(W * 0.055) - 1),
+                        radius=int(W * 0.175), outline=cell, width=3)
 
     # Ink cloud: three lobes on a flat base.
     cloud = Image.new("L", (W, W), 0)

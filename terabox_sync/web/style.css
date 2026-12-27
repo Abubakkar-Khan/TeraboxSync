@@ -94,10 +94,22 @@ svg { display: block; }
   gap: 16px;
 }
 
-.brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.brand-icon { display: inline-flex; flex: none; width: 28px; height: 28px; }
+.brand-icon svg { display: block; width: 28px; height: 28px; }
 .brand-mark { display: flex; align-items: center; height: 24px; flex: none; }
-.brand-mark svg { height: 23px; width: auto; overflow: visible; }
-.brand-rule { width: 1px; height: 16px; background: var(--phi-line); flex: none; }
+.brand-mark svg { height: 22px; width: auto; overflow: visible; }
+.brand-mark .wm-dot { transform-box: fill-box; transform-origin: center; }
+.brand-mark.wm-anim .wm-dot {
+  animation: wm-boot 460ms var(--ease-back) both;
+  animation-delay: calc(var(--d, 0) * 1ms);
+}
+@keyframes wm-boot {
+  0% { opacity: 0; transform: scale(0.15); }
+  62% { opacity: 1; transform: scale(1.22); }
+  100% { opacity: 1; transform: none; }
+}
+.brand-rule { width: 1px; height: 16px; background: var(--phi-line); flex: none; margin-left: 3px; }
 .brand-sub {
   font: 500 10.5px/1 var(--phi-font-mono);
   letter-spacing: 2px;
@@ -1063,6 +1075,61 @@ svg { display: block; }
   background: var(--phi-paper);
 }
 .modal-foot .spacer { flex: 1; }
+
+/* ------------------------------------------------------------------ session key modal */
+.modal-session { width: min(560px, 100%); }
+.session-steps { display: flex; flex-direction: column; gap: 8px; }
+.session-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--phi-surface);
+  border: 1px solid var(--phi-line);
+  border-radius: var(--phi-radius-row);
+  font: 400 12.5px/1.5 var(--phi-font-sans);
+  color: var(--phi-ink);
+}
+.session-step .step-badge { margin-top: 0; background: var(--phi-paper); color: var(--phi-ink); box-shadow: inset 0 0 0 1px var(--phi-line); }
+.session-step b { font-weight: 500; }
+.session-step code, .session-step kbd {
+  font: 500 11.5px/1 var(--phi-font-mono);
+  color: var(--phi-ink);
+  background: var(--phi-paper);
+  border: 1px solid var(--phi-line);
+  border-radius: var(--phi-radius-sm);
+  padding: 2px 5px;
+  white-space: nowrap;
+}
+.session-input {
+  display: block;
+  width: 100%;
+  min-height: 82px;
+  resize: vertical;
+  padding: 10px 12px;
+  background: var(--phi-surface);
+  border: 1px solid var(--phi-line);
+  border-radius: var(--phi-radius-md);
+  color: var(--phi-ink);
+  font: 500 12.5px/1.55 var(--phi-font-mono);
+  outline: none;
+  user-select: text;
+  transition: border-color 140ms var(--ease-out), background 140ms var(--ease-out);
+}
+.session-input::placeholder { color: var(--phi-gray); font-weight: 400; }
+.session-input:focus { border-color: var(--phi-ink); background: var(--phi-paper); }
+.session-input.invalid { border-color: var(--phi-red); background: var(--phi-paper); }
+.session-input::selection { background: var(--phi-ink); color: var(--phi-paper); }
+.session-error {
+  margin-top: -6px;
+  padding: 9px 12px;
+  border-radius: var(--phi-radius-md);
+  background: color-mix(in srgb, var(--phi-red) 9%, var(--phi-paper));
+  border: 1px solid color-mix(in srgb, var(--phi-red) 38%, var(--phi-line));
+  color: var(--phi-ink);
+  font: 500 12px/1.45 var(--phi-font-sans);
+  overflow-wrap: anywhere;
+}
 
 /* ------------------------------------------------------------------ toasts (ink plates) */
 .toast-stack {

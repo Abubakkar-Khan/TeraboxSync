@@ -1,0 +1,1316 @@
+/* ==========================================================================
+   Terabox Sync — front-end logic (vanilla JS, talks to Python through pywebview)
+   ========================================================================== */
+(() => {
+  'use strict';
+
+  const ICONS = {
+    cloudUpload: '<path d="M12 13v8"/><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="m8 17 4-4 4 4"/>',
+    cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
+    settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+    folder: '<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/>',
+    folderPlus: '<path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+    monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>',
+    upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+    trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
+    check: '<polyline points="20 6 9 17 4 12"/>',
+    checkCircle: '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
+    alertTriangle: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/>',
+    alertCircle: '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+    info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+    x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+    shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+    inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+    play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+    refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  let S = null;            // latest state snapshot from Python
+  let started = false;
+  let demoMode = null;
+  let logSig = '';
+  let logClearSeq = 0;
+  let lastFocusBeforeModal = null;
+  let lastMode = null;     // previous view mode (drives one-off celebration)
+
+  // ------------------------------------------------------------------ helpers
+  const esc = (value) => String(value == null ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+  function icon(name, cls) {
+    return `<svg${cls ? ` class="${cls}"` : ''} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+  }
+
+  function fmtBytes(n) {
+    n = Number(n) || 0;
+    if (n <= 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    let v = n;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+    return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+  }
+
+  function fmtTime(ts) {
+    try { return new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
+    catch (e) { return ''; }
+  }
+
+  function fmtRelative(ts) {
+    if (!ts) return '';
+    const diff = Math.max(0, Date.now() / 1000 - ts);
+    if (diff < 45) return 'just now';
+    const m = Math.floor(diff / 60);
+    if (m < 60) return `${m} minute${m === 1 ? '' : 's'} ago`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `${h} hour${h === 1 ? '' : 's'} ago`;
+    const d = Math.floor(h / 24);
+    if (d === 1) return 'yesterday';
+    if (d < 7) return `${d} days ago`;
+    try { return new Date(ts * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' }); }
+    catch (e) { return ''; }
+  }
+
+  function errText(err) {
+    if (!err) return 'Something went wrong.';
+    let m = (err && err.message) ? err.message : String(err);
+    m = m.replace(/^Error invoking Python:\s*/i, '').replace(/^Error:\s*/i, '');
+    return m || 'Something went wrong.';
+  }
+
+  async function callApi(name, ...args) {
+    if (demoMode) return demoApi(name, ...args);
+    if (!window.pywebview || !window.pywebview.api || typeof window.pywebview.api[name] !== 'function') {
+      throw new Error('The app bridge is not ready yet. Please try again in a moment.');
+    }
+    return window.pywebview.api[name](...args);
+  }
+
+  // ------------------------------------------------------------------ PHI motion core
+  // One shared, sleeping frame clock: it starts with the first subscriber and stops with the last.
+  const reduceMotion = () => {
+    try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
+    catch (e) { return false; }
+  };
+
+  const Clock = (() => {
+    const subs = new Set();
+    let raf = 0;
+    let last = 0;
+
+    function frame(now) {
+      raf = 0;
+      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+      last = now;
+      for (const fn of Array.from(subs)) {
+        let keep = false;
+        try { keep = fn(dt) === true; } catch (e) { keep = false; }
+        if (!keep) subs.delete(fn);
+      }
+      if (subs.size && !document.hidden) raf = requestAnimationFrame(frame);
+    }
+
+    function wake() {
+      if (raf || document.hidden) return;
+      last = performance.now();
+      raf = requestAnimationFrame(frame);
+    }
+
+    function add(fn) {
+      if (reduceMotion()) return;
+      subs.add(fn);
+      wake();
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) wake();
+    });
+    return { add };
+  })();
+
+  const cssColor = (() => {
+    const cache = {};
+    return (name) => {
+      if (cache[name]) return cache[name];
+      let value = '';
+      try { value = getComputedStyle(document.documentElement).getPropertyValue(name).trim(); } catch (e) {}
+      cache[name] = value || '#171717';
+      return cache[name];
+    };
+  })();
+
+  // Click-through pixel sparks (PHI ParticleLayer): pops on decisive presses, confetti when sync lands.
+  const Sparks = (() => {
+    const parts = [];
+    const MAX = 160;
+    let ticking = false;
+
+    function tick(dt) {
+      for (let i = parts.length - 1; i >= 0; i--) {
+        const p = parts[i];
+        p.age += dt;
+        const k = p.age / p.life;
+        if (k >= 1) {
+          if (p.el && p.el.parentNode) p.el.parentNode.removeChild(p.el);
+          parts.splice(i, 1);
+          continue;
+        }
+        const damp = Math.exp(-p.drag * dt);
+        p.vx *= damp;
+        p.vy = p.vy * damp + p.g * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.rot += p.spin * dt;
+        const alpha = k < 0.55 ? 1 : Math.max(0, (1 - k) / 0.45);
+        const scale = 1 - 0.45 * k;
+        p.el.style.opacity = alpha.toFixed(2);
+        p.el.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0) rotate(${p.rot.toFixed(2)}rad) scale(${scale.toFixed(3)})`;
+      }
+      if (!parts.length) { ticking = false; return false; }
+      return true;
+    }
+
+    function addPart(p) {
+      const layer = $('sparkLayer');
+      if (!layer || parts.length >= MAX) return;
+      const el = document.createElement('i');
+      el.className = 'spark' + (p.plus ? ' plus' : '');
+      el.style.width = p.size.toFixed(1) + 'px';
+      el.style.height = p.size.toFixed(1) + 'px';
+      if (p.plus) el.style.color = p.color; else el.style.background = p.color;
+      layer.appendChild(el);
+      p.el = el;
+      p.age = 0;
+      p.rot = Math.random() * Math.PI;
+      p.spin = p.spin || 0;
+      p.x = p.x - p.size / 2;
+      p.y = p.y - p.size / 2;
+      parts.push(p);
+      if (!ticking) { ticking = true; Clock.add(tick); }
+    }
+
+    function pop(x, y, colors, scale) {
+      if (reduceMotion() || !colors || !colors.length) return;
+      const s = scale || 1;
+      for (let i = 0; i < 9; i++) {
+        const a = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI * 1.5;
+        const sp = (90 + Math.random() * 110) * s;
+        addPart({
+          x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 30,
+          life: 0.42 + Math.random() * 0.22, size: 3 + Math.random() * 1.2,
+          color: colors[i % colors.length], g: 320, drag: 2.2,
+        });
+      }
+    }
+
+    function confetti(x, y) {
+      if (reduceMotion()) return;
+      const palette = [cssColor('--phi-ink'), cssColor('--phi-red'), cssColor('--phi-orange'), cssColor('--phi-orange'), cssColor('--phi-bar')];
+      for (let i = 0; i < 34; i++) {
+        const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.3;
+        const sp = 240 + Math.random() * 340;
+        const plus = i % 9 === 8;
+        addPart({
+          x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+          life: 1.1 + Math.random() * 0.9, size: plus ? 6 : 4 + Math.random() * 2,
+          color: palette[i % palette.length], g: 980, drag: 1.4, plus,
+          spin: (Math.random() - 0.5) * 8,
+        });
+      }
+    }
+
+    return { pop, confetti };
+  })();
+
+  // Stat numbers tween in place (OutCubic, 420ms); a freshly revealed row snaps instead.
+  function setStat(el, value, cls, snap) {
+    const target = Number(value) || 0;
+    if (!el) return;
+    const had = Object.prototype.hasOwnProperty.call(el.dataset, 'shown');
+    const prev = had ? Number(el.dataset.shown) : target;
+    el.dataset.shown = String(target);
+    el.className = `stat-value${cls ? ' ' + cls : ''}`;
+    if (prev === target || snap || !had || reduceMotion()) {
+      el._tw = null;
+      el.textContent = String(target);
+      return;
+    }
+    const tw = { t: 0 };
+    el._tw = tw;
+    Clock.add((dt) => {
+      if (el._tw !== tw) return false;
+      tw.t = Math.min(1, tw.t + dt / 0.42);
+      const k = 1 - Math.pow(1 - tw.t, 3);
+      el.textContent = String(Math.round(prev + (target - prev) * k));
+      if (tw.t >= 1) { el._tw = null; return false; }
+      return true;
+    });
+  }
+
+  // Dot-matrix wordmark "TERABOX_" with a red beat cursor (PHI WordMark).
+  const WORDMARK_GLYPHS = {
+    T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+    E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+    R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+    A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+    B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+    O: ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
+    X: ['10001', '10001', '01010', '00100', '01010', '10001', '10001'],
+    _: ['00000', '00000', '00000', '00000', '00000', '00000', '11111'],
+  };
+  const DOT_BEATS = [0, 1, 2, 3, 4, 5, 5, 5];
+  let wordmarkTimer = 0;
+
+  function renderWordmark(text) {
+    const host = $('brandMark');
+    if (!host) return;
+    const chars = String(text).toUpperCase().split('').filter((c) => WORDMARK_GLYPHS[c]);
+    const step = 3.4;
+    const r = 1.28;
+    const pad = 1.6;
+    const cols = chars.length * 6 - 1;
+    const width = (cols - 1) * step + pad * 2;
+    const height = 6 * step + pad * 2;
+    let body = '';
+    const cursor = [];
+    chars.forEach((ch, ci) => {
+      const rows = WORDMARK_GLYPHS[ch];
+      const x0 = ci * 6;
+      for (let row = 0; row < 7; row++) {
+        for (let col = 0; col < 5; col++) {
+          if (rows[row][col] !== '1') continue;
+          const cx = pad + (x0 + col) * step;
+          const cy = pad + row * step;
+          if (ch === '_') cursor.push([cx, cy]);
+          else body += `<circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${r}" style="fill:var(--phi-ink)"/>`;
+        }
+      }
+    });
+    const cursorSvg = cursor.map(([cx, cy]) => `<circle class="wm-cursor" cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${r}" style="fill:var(--phi-line)"/>`).join('');
+    host.innerHTML = `<svg width="${width.toFixed(1)}" height="${height.toFixed(1)}" viewBox="0 0 ${width.toFixed(1)} ${height.toFixed(1)}" role="img" aria-label="${esc(text)}"><title>${esc(text)}</title>${body}${cursorSvg}</svg>`;
+
+    clearInterval(wordmarkTimer);
+    const dots = Array.from(host.querySelectorAll('.wm-cursor'));
+    if (!dots.length) return;
+    const inkLine = cssColor('--phi-line');
+    const inkRed = cssColor('--phi-red');
+    const apply = (beat) => {
+      const lit = DOT_BEATS[beat % DOT_BEATS.length];
+      dots.forEach((d, i) => {
+        const on = i < lit;
+        d.style.fill = on ? inkRed : inkLine;
+        d.setAttribute('r', on && i === lit - 1 ? (r * 1.32).toFixed(2) : String(r));
+      });
+    };
+    if (reduceMotion()) { apply(5); return; }
+    let beat = 0;
+    apply(beat);
+    wordmarkTimer = setInterval(() => {
+      if (document.hidden) return;
+      beat = (beat + 1) % DOT_BEATS.length;
+      apply(beat);
+    }, 190);
+  }
+
+  // ------------------------------------------------------------------ view model
+  function computeView(st) {
+    const setup = st.setup;
+    const conn = st.connection;
+    const sync = st.sync;
+    const p = st.progress || {};
+    const stats = st.stats;
+    const phase = p.phase || 'idle';
+    const busy = !!sync.busy;
+    const paused = !!sync.paused;
+    const btn = (label, action, opts = {}) => ({
+      label, action, variant: opts.variant || 'primary', disabled: !!opts.disabled, spinner: !!opts.spinner,
+    });
+
+    let mode;
+    if (!setup.has_folder) mode = setup.folder_missing ? 'folder_missing' : 'onboarding';
+    else if (conn.login_active) mode = 'login';
+    else if (!conn.connected) mode = conn.has_saved_session ? 'reconnect' : 'needs_connect';
+    else if (paused && busy) mode = 'pausing';
+    else if (paused) mode = 'paused';
+    else if (busy) mode = 'syncing';
+    else if (stats.last_result === 'partial' || stats.last_result === 'error' || stats.last_result === 'auth') mode = 'attention';
+    else if (stats.last_result === 'ok') mode = 'in_sync';
+    else mode = 'ready';
+
+    const v = {
+      mode, eyebrow: 'SYNC STATUS', title: '', sub: '', tone: 'idle',
+      primary: null, secondary: null, progress: null, showStats: !!setup.has_folder, last: '',
+    };
+
+    switch (mode) {
+      case 'onboarding':
+        v.eyebrow = 'GET STARTED';
+        v.title = 'Mirror a folder to Terabox';
+        v.sub = 'Pick a folder on this PC. Every file and subfolder inside it will appear in your Terabox account with the same structure — automatically kept up to date.';
+        v.primary = btn('Choose folder', 'choose');
+        v.tone = 'idle';
+        v.showStats = false;
+        break;
+      case 'folder_missing':
+        v.eyebrow = 'FOLDER NOT FOUND';
+        v.title = 'We can’t find your sync folder';
+        v.sub = `The folder ${setup.local_root} is no longer available. Reconnect the drive, or choose a folder again.`;
+        v.primary = btn('Choose folder', 'choose');
+        v.tone = 'warn';
+        v.showStats = false;
+        break;
+      case 'needs_connect':
+        v.eyebrow = 'ONE MORE STEP';
+        v.title = 'Connect your Terabox account';
+        v.sub = 'Sign in once in the Chrome window that opens. Your session is remembered on this PC and reused in the background.';
+        v.primary = btn('Connect Terabox', 'connect');
+        v.tone = 'busy';
+        break;
+      case 'reconnect':
+        v.eyebrow = 'ACCOUNT';
+        v.title = 'Reconnect your Terabox account';
+        v.sub = 'Your saved Terabox session has expired. Sign in again to continue mirroring your folder.';
+        v.primary = btn('Reconnect Terabox', 'connect');
+        v.tone = 'warn';
+        break;
+      case 'login':
+        v.eyebrow = 'SIGNING IN';
+        v.title = 'Finish signing in to Terabox';
+        v.sub = 'A Chrome window is open. Sign in there — this screen updates by itself as soon as you’re done.';
+        v.primary = btn('Cancel sign-in', 'cancel_login', { variant: 'ghost' });
+        v.progress = { indeterminate: true, value: 0, label: 'Waiting for you to finish signing in…', pct: '' };
+        v.tone = 'busy';
+        v.showStats = false;
+        break;
+      case 'paused':
+        v.eyebrow = 'PAUSED';
+        v.title = 'Sync is paused';
+        v.sub = 'New and changed files will be uploaded as soon as you resume.';
+        v.primary = btn('Resume sync', 'resume');
+        v.secondary = btn('Sync now', 'sync_now', { variant: 'ghost' });
+        v.tone = 'warn';
+        break;
+      case 'pausing':
+        v.eyebrow = 'PAUSING';
+        v.title = 'Pausing after this file…';
+        v.sub = 'Terabox Sync is finishing the current step, then it will stop until you resume.';
+        v.primary = btn('Pausing…', '', { disabled: true, spinner: true });
+        v.progress = progressFor(st);
+        v.tone = 'busy';
+        break;
+      case 'syncing': {
+        v.eyebrow = 'SYNCING';
+        v.tone = 'busy';
+        const pv = progressFor(st);
+        if (phase === 'uploading') {
+          v.title = 'Uploading to Terabox…';
+          const cur = p.current || '';
+          const filePart = p.file_total ? `file ${Math.min(p.file_index || 1, p.file_total)} of ${p.file_total}` : '';
+          const pct = pv.value != null ? `${Math.round(pv.value * 100)}%` : '';
+          v.sub = cur
+            ? `Uploading ${cur}${filePart ? ' · ' + filePart : ''}${pct ? ' · ' + pct : ''}`
+            : 'Sending your files to Terabox…';
+        } else if (phase === 'deleting') {
+          v.title = 'Updating Terabox…';
+          v.sub = 'Removing items you deleted on this PC.';
+        } else if (phase === 'creating') {
+          v.title = 'Preparing folders on Terabox…';
+          v.sub = 'Making sure every folder in your mirror exists.';
+        } else if (phase === 'scanning') {
+          v.title = 'Checking your folder…';
+          v.sub = 'Comparing local files with your Terabox mirror.';
+        } else {
+          v.title = 'Syncing with Terabox…';
+          v.sub = 'Finishing up.';
+        }
+        v.primary = btn('Syncing…', '', { disabled: true, spinner: true });
+        v.secondary = btn('Pause', 'pause', { variant: 'ghost' });
+        v.progress = pv;
+        break;
+      }
+      case 'attention':
+        v.eyebrow = 'NEEDS ATTENTION';
+        v.title = 'Some items couldn’t be synced';
+        v.sub = stats.last_error || 'Terabox Sync will retry automatically. Check Activity below for details.';
+        v.primary = btn('Sync Now', 'sync_now');
+        v.secondary = btn('Pause', 'pause', { variant: 'ghost' });
+        v.tone = 'warn';
+        break;
+      case 'in_sync':
+        v.eyebrow = 'ALL CAUGHT UP';
+        v.title = 'Everything is in sync';
+        v.sub = 'Your folder and its Terabox mirror match.';
+        v.primary = btn('Sync Now', 'sync_now');
+        v.secondary = btn('Pause', 'pause', { variant: 'ghost' });
+        v.tone = 'success';
+        break;
+      case 'ready':
+      default:
+        v.eyebrow = 'READY';
+        v.title = 'Ready to sync';
+        v.sub = 'Your folder is connected. Run the first sync, or simply let changes upload automatically.';
+        v.primary = btn('Sync Now', 'sync_now');
+        v.secondary = btn('Pause', 'pause', { variant: 'ghost' });
+        v.tone = 'idle';
+    }
+
+    v.last = buildLastLine(st, mode);
+    return v;
+  }
+
+  function progressFor(st) {
+    const p = st.progress || {};
+    const phase = p.phase;
+    const total = Number(p.total) || 0;
+    const done = Number(p.done) || 0;
+    if (phase === 'uploading') {
+      const value = total > 0 ? Math.min(1, Math.max(0, (done + (Number(p.file_progress) || 0)) / total)) : 0;
+      const bytesTotal = Number(p.bytes_total) || 0;
+      const bytesDone = Number(p.bytes_uploaded) || 0;
+      const bytesPart = bytesTotal > 0 ? `${fmtBytes(Math.min(bytesTotal, bytesDone))} of ${fmtBytes(bytesTotal)} uploaded` : '';
+      const countPart = total > 0 ? `${Math.min(total, done + 1)} of ${total} changes` : '';
+      return {
+        indeterminate: false,
+        value,
+        label: [bytesPart, countPart].filter(Boolean).join(' · ') || 'Uploading your files…',
+        pct: `${Math.round(value * 100)}%`,
+      };
+    }
+    if (phase === 'deleting' || phase === 'creating') {
+      const value = total > 0 ? Math.min(1, done / total) : 0;
+      return {
+        indeterminate: total === 0,
+        value,
+        label: phase === 'deleting' ? 'Removing deleted items on Terabox…' : 'Creating folders on Terabox…',
+        pct: total > 0 ? `${Math.round(value * 100)}%` : '',
+      };
+    }
+    if (phase === 'scanning') return { indeterminate: true, value: 0, label: 'Scanning your folder…', pct: '' };
+    return { indeterminate: true, value: 0, label: 'Working…', pct: '' };
+  }
+
+  function buildLastLine(st, mode) {
+    const stats = st.stats;
+    if (mode === 'onboarding') return 'Your files stay on this PC — nothing is moved.';
+    if (mode === 'folder_missing') return 'Nothing is uploaded while the folder is unavailable.';
+    if (mode === 'paused' || mode === 'pausing') return 'Auto-sync is paused';
+    if (mode === 'login' || mode === 'needs_connect' || mode === 'reconnect') return 'Your sign-in is stored on this PC only';
+    if (mode === 'syncing') return stats.last_sync_at ? `Last synced ${fmtRelative(stats.last_sync_at)}` : 'First sync in progress';
+    if (mode === 'attention') return stats.last_sync_at ? `Last successful sync ${fmtRelative(stats.last_sync_at)}` : 'No successful sync yet';
+    if (stats.last_sync_at) return `Last synced ${fmtRelative(stats.last_sync_at)}`;
+    return 'Not synced yet';
+  }
+
+  // ------------------------------------------------------------------ rendering
+  function render() {
+    if (!S) return;
+    const v = computeView(S);
+    renderPill(S, v);
+    renderHero(S, v);
+    renderFolder(S);
+    renderAccount(S);
+    renderLogs(S);
+    $('footerLeft').textContent = `Terabox Sync v${S.version || '1.0.0'}`;
+
+    // One-off celebration when a sync run lands in "all caught up".
+    if (v.mode !== lastMode) {
+      if (v.mode === 'in_sync' && lastMode && ['syncing', 'pausing', 'attention', 'ready'].includes(lastMode) && !document.hidden) {
+        const r = $('hero').getBoundingClientRect();
+        Sparks.confetti(r.left + r.width * 0.5, r.top + 10);
+      }
+      lastMode = v.mode;
+    }
+
+    // Live taskbar / title text while uploading.
+    if (v.mode === 'syncing' && v.progress && !v.progress.indeterminate) {
+      document.title = `${Math.round(v.progress.value * 100)}% — Uploading · Terabox Sync`;
+    } else if (v.mode === 'in_sync') {
+      document.title = 'In sync · Terabox Sync';
+    } else {
+      document.title = 'Terabox Sync';
+    }
+  }
+
+  function renderPill(st, v) {
+    const pill = $('connPill');
+    const conn = st.connection;
+    const sync = st.sync;
+    let cls = '';
+    let text = 'Not connected';
+    if (conn.login_active) { cls = 'warn'; text = 'Signing in…'; }
+    else if (conn.connected) {
+      if (sync.busy && !sync.paused) { cls = 'busy'; text = 'Syncing…'; }
+      else if (sync.paused) { cls = 'warn'; text = 'Paused'; }
+      else { cls = 'ok'; text = 'Connected'; }
+    }
+    pill.className = `pill${cls ? ' ' + cls : ''}`;
+    $('connPillText').textContent = text;
+  }
+
+  function renderHero(st, v) {
+    const hero = $('hero');
+    hero.className = `hero tone-${v.tone}`;
+    $('heroEyebrow').textContent = v.eyebrow;
+    $('eyebrowDot').className = `eyebrow-dot ${v.tone === 'busy' ? 'busy' : v.tone}`;
+    $('heroTitle').textContent = v.title;
+    $('heroSub').textContent = v.sub;
+
+    // progress
+    const area = $('progressArea');
+    if (v.progress) {
+      area.hidden = false;
+      const track = $('progressTrack');
+      track.classList.toggle('indeterminate', !!v.progress.indeterminate);
+      track.classList.toggle('success', !!v.progress.success);
+      $('progressFill').style.width = v.progress.indeterminate ? '36%' : `${Math.round(Math.max(0, Math.min(1, v.progress.value || 0)) * 100)}%`;
+      $('progressLabel').textContent = v.progress.label || '';
+      $('progressPct').textContent = v.progress.pct || '';
+    } else {
+      area.hidden = true;
+    }
+
+    // stats
+    const statsRow = $('statsRow');
+    const wasHidden = statsRow.hidden;
+    statsRow.hidden = !v.showStats;
+    if (v.showStats) {
+      const p = st.progress || {};
+      const busy = !!st.sync.busy;
+      const total = Number(p.total) || 0;
+      const done = Number(p.done) || 0;
+      const uploaded = Number(p.uploaded) || 0;
+      const deleted = Number(p.deleted) || 0;
+      const failed = Number(p.failed) || 0;
+      const remaining = busy ? Math.max(0, total - done) : 0;
+      const synced = Number(st.stats.files) || 0;
+      const snap = wasHidden; // first reveal (or return from a hidden state) snaps; in-place updates tween
+      setStat($('statUploaded'), uploaded, uploaded > 0 ? 'accent' : 'dim', snap);
+      setStat($('statDeleted'), deleted, deleted > 0 ? '' : 'dim', snap);
+      setStat($('statRemaining'), remaining, remaining > 0 ? '' : 'dim', snap);
+      setStat($('statFailed'), failed, failed > 0 ? 'bad' : 'dim', snap);
+      setStat($('statSynced'), synced, synced > 0 ? 'good' : 'dim', snap);
+    }
+
+    applyButton($('btnPrimary'), v.primary);
+    applyButton($('btnSecondary'), v.secondary);
+
+    const last = $('heroLast');
+    last.innerHTML = v.last ? `${icon('clock')}<span>${esc(v.last)}</span>` : '';
+  }
+
+  function applyButton(el, def) {
+    if (!def) {
+      el.hidden = true;
+      el.dataset.action = '';
+      el.disabled = true;
+      return;
+    }
+    el.hidden = false;
+    el.disabled = !!def.disabled;
+    el.dataset.action = def.action || '';
+    const variant = def.variant === 'ghost' ? 'btn-ghost' : def.variant === 'secondary' ? 'btn-secondary' : 'btn-primary';
+    el.className = `btn btn-lg ${variant}`;
+    el.innerHTML = `${def.spinner ? '<span class="spinner"></span>' : ''}<span>${esc(def.label)}</span>`;
+  }
+
+  function renderFolder(st) {
+    const setup = st.setup;
+    const cfg = st.config;
+    const step = $('folderStep');
+    if (setup.has_folder) {
+      step.className = 'step-badge done';
+      step.innerHTML = icon('check');
+    } else {
+      step.className = 'step-badge active';
+      step.textContent = '1';
+    }
+
+    const empty = $('folderEmpty');
+    const info = $('folderInfo');
+    const choose = $('btnChooseFolder');
+
+    if (!setup.has_folder) {
+      info.hidden = true;
+      empty.hidden = false;
+      const missing = !!setup.folder_missing;
+      $('folderEmptyArt').className = `empty-art${missing ? ' warn' : ''}`;
+      $('folderEmptyArt').innerHTML = icon(missing ? 'alertTriangle' : 'folderPlus');
+      $('folderEmptyTitle').textContent = missing ? 'Sync folder not found' : 'Choose a folder on this PC';
+      $('folderEmptySub').textContent = missing
+        ? `We couldn’t open ${setup.local_root}. Reconnect the drive, or choose a different folder.`
+        : 'Every file and subfolder inside it will appear in your Terabox account with the same structure.';
+      choose.innerHTML = `${icon('folder')}<span>Choose folder</span>`;
+    } else {
+      empty.hidden = true;
+      info.hidden = false;
+      choose.innerHTML = `${icon('folder')}<span>Change folder</span>`;
+      const lp = $('localPath');
+      lp.textContent = setup.local_root;
+      lp.title = setup.local_root;
+      const rp = $('remotePath');
+      rp.textContent = setup.remote_root;
+      rp.title = setup.remote_root;
+      const hint = cfg.mirror_deletes
+        ? '<strong>Auto-sync is on.</strong> New and changed files upload automatically. Edits replace the Terabox copy, and local deletions are removed there too — recoverable from the Terabox recycle bin.'
+        : '<strong>Auto-sync is on.</strong> New and changed files upload automatically, and edits replace the Terabox copy. Local deletions stay on Terabox while “Mirror deletions” is off.';
+      $('folderHint').innerHTML = `${icon('shield')}<span>${hint}</span>`;
+    }
+  }
+
+  function renderAccount(st) {
+    const conn = st.connection;
+    const step = $('accountStep');
+    const badge = $('accountBadge');
+    const text = $('accountText');
+    const btnC = $('btnConnect');
+    const btnOut = $('btnSignOut');
+
+    if (conn.connected) {
+      step.className = 'step-badge done';
+      step.innerHTML = icon('check');
+      badge.className = 'badge ok';
+      badge.textContent = 'Connected';
+      text.textContent = 'Signed in on this PC. Terabox Sync reuses your secure browser session in the background — no need to sign in each time.';
+      btnC.hidden = true;
+      btnOut.hidden = false;
+      if (btnOut.dataset.armed !== '1') btnOut.textContent = 'Sign out';
+    } else if (conn.login_active) {
+      step.className = 'step-badge active';
+      step.textContent = '2';
+      badge.className = 'badge warn';
+      badge.textContent = 'Signing in…';
+      text.textContent = 'Finish signing in in the Chrome window that just opened. This card updates automatically.';
+      btnC.hidden = false;
+      btnC.innerHTML = `${icon('x')}<span>Cancel</span>`;
+      btnOut.hidden = true;
+    } else {
+      const saved = !!conn.has_saved_session;
+      step.className = `step-badge${st.setup.has_folder ? ' active' : ''}`;
+      step.textContent = '2';
+      badge.className = 'badge off';
+      badge.textContent = 'Not connected';
+      text.textContent = saved
+        ? 'Your saved Terabox session needs a refresh. Reconnect to continue syncing your folder.'
+        : 'Connect your Terabox account once. The sign-in is remembered on this PC and reused in the background.';
+      btnC.hidden = false;
+      btnC.innerHTML = `${icon('cloud')}<span>${saved ? 'Reconnect Terabox' : 'Connect Terabox'}</span>`;
+      btnOut.hidden = true;
+      if (btnOut.dataset.armed === '1') {
+        btnOut.dataset.armed = '';
+        btnOut.classList.remove('armed');
+        btnOut.textContent = 'Sign out';
+      }
+    }
+  }
+
+  function renderLogs(st) {
+    const logs = (st.logs || []).filter((l) => l.id > logClearSeq);
+    const lastId = logs.length ? logs[logs.length - 1].id : 0;
+    const firstId = logs.length ? logs[0].id : 0;
+    const sig = `${logs.length}:${firstId}:${lastId}:${logClearSeq}`;
+    if (sig === logSig) return;
+    logSig = sig;
+
+    const list = $('activityList');
+    if (!logs.length) {
+      list.innerHTML = `<div class="activity-empty"><div class="ae-art">${icon('inbox')}</div>Nothing here yet.<br>Uploads, replacements, folders and deletions will show up here.</div>`;
+      return;
+    }
+    const iconFor = (level) => ({
+      upload: 'upload', delete: 'trash', folder: 'folderPlus', success: 'checkCircle',
+      warn: 'alertTriangle', error: 'alertCircle', info: 'info',
+    }[level] || 'info');
+
+    list.innerHTML = logs.slice().reverse().map((l) => {
+      const level = ['upload', 'delete', 'folder', 'success', 'warn', 'error', 'info'].includes(l.level) ? l.level : 'info';
+      return `<div class="log-item ${level}">
+        <div class="log-icon">${icon(iconFor(level))}</div>
+        <div class="log-body">
+          <div class="log-msg">${esc(l.message)}</div>
+          <div class="log-time">${esc(fmtTime(l.ts))}</div>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  function refreshRelativeTimes() {
+    if (!S) return;
+    const v = computeView(S);
+    const last = $('heroLast');
+    last.innerHTML = v.last ? `${icon('clock')}<span>${esc(v.last)}</span>` : '';
+  }
+
+  // ------------------------------------------------------------------ toasts
+  function showToast(message, kind = 'info', ms = 4600) {
+    if (!message) return;
+    const stack = $('toastStack');
+    const el = document.createElement('div');
+    el.className = `toast ${kind}`;
+    const ic = kind === 'success' ? 'checkCircle' : kind === 'error' ? 'alertCircle' : kind === 'warn' ? 'alertTriangle' : 'info';
+    el.innerHTML = `<div class="t-icon">${icon(ic)}</div><div class="t-msg">${esc(message)}</div><button class="t-close" aria-label="Dismiss">${icon('x')}</button>`;
+    let removed = false;
+    const remove = () => {
+      if (removed) return;
+      removed = true;
+      el.classList.add('out');
+      setTimeout(() => el.remove(), 260);
+    };
+    el.querySelector('.t-close').addEventListener('click', remove);
+    stack.appendChild(el);
+    while (stack.children.length > 4) stack.firstElementChild.remove();
+    setTimeout(remove, ms);
+  }
+
+  // ------------------------------------------------------------------ actions
+  async function runAction(action) {
+    if (!action) return;
+    try {
+      switch (action) {
+        case 'choose': await chooseFolder(); break;
+        case 'connect': await callApi('connect_terabox'); break;
+        case 'cancel_login': await callApi('cancel_login'); break;
+        case 'pause': await callApi('pause_sync'); break;
+        case 'resume': await callApi('resume_sync'); break;
+        case 'sync_now': await callApi('sync_now'); break;
+        default: break;
+      }
+    } catch (err) {
+      showToast(errText(err), 'error');
+    }
+  }
+
+  async function refreshState() {
+    try {
+      const st = await callApi('get_state');
+      if (st && (!S || (st.revision || 0) >= (S.revision || 0))) {
+        S = st;
+        render();
+      }
+    } catch (err) {
+      // Not fatal: the engine will push the next state event anyway.
+    }
+  }
+
+  async function chooseFolder() {
+    try {
+      const res = await callApi('choose_folder');
+      if (!res) return;
+      if (res.error) { showToast(res.error, 'error'); return; }
+      if (res.ok) {
+        if (res.unchanged) showToast('That folder is already selected. Starting a sync…', 'info');
+        else showToast('Folder selected. Your mirror is being prepared.', 'success');
+        await refreshState();
+      }
+    } catch (err) {
+      showToast(errText(err), 'error');
+    }
+  }
+
+  async function connectAction() {
+    if (S && S.connection && S.connection.login_active) {
+      await runAction('cancel_login');
+    } else {
+      await runAction('connect');
+      await refreshState();
+    }
+  }
+
+  function armButton(btn, confirmLabel, fn) {
+    if (btn.dataset.armed === '1') {
+      clearTimeout(Number(btn.dataset.timer || 0));
+      btn.dataset.armed = '';
+      btn.classList.remove('armed');
+      btn.textContent = btn.dataset.orig || btn.textContent;
+      fn();
+      return;
+    }
+    btn.dataset.orig = btn.textContent;
+    btn.dataset.armed = '1';
+    btn.textContent = confirmLabel;
+    btn.classList.add('armed');
+    clearTimeout(Number(btn.dataset.timer || 0));
+    btn.dataset.timer = String(setTimeout(() => {
+      if (btn.dataset.armed === '1') {
+        btn.dataset.armed = '';
+        btn.classList.remove('armed');
+        btn.textContent = btn.dataset.orig || btn.textContent;
+      }
+    }, 3600));
+  }
+
+  function resetArmed(btn) {
+    clearTimeout(Number(btn.dataset.timer || 0));
+    btn.dataset.armed = '';
+    btn.classList.remove('armed');
+    if (btn.dataset.orig) btn.textContent = btn.dataset.orig;
+  }
+
+  async function doSignOut() {
+    try {
+      await callApi('sign_out');
+      closeSettings();
+      showToast('Signed out of Terabox. You can reconnect at any time.', 'info');
+      setTimeout(refreshState, 350);
+    } catch (err) {
+      showToast(errText(err), 'error');
+    }
+  }
+
+  // ------------------------------------------------------------------ settings modal
+  // Mirrors PACE_PRESETS in terabox_sync/config.py.
+  const PACE_PRESETS = {
+    gentle: { upload_gap_min: 6, upload_gap_max: 15, op_delay_min: 1.5, op_delay_max: 4, batch_size: 5, batch_break_min: 90, batch_break_max: 240, startup_delay: 45 },
+    balanced: { upload_gap_min: 2, upload_gap_max: 6, op_delay_min: 0.6, op_delay_max: 1.8, batch_size: 8, batch_break_min: 45, batch_break_max: 120, startup_delay: 20 },
+    brisk: { upload_gap_min: 0.3, upload_gap_max: 1.2, op_delay_min: 0.15, op_delay_max: 0.5, batch_size: 20, batch_break_min: 15, batch_break_max: 40, startup_delay: 5 },
+  };
+  // [input id, config key, fallback]
+  const PACE_FIELDS = [
+    ['setUploadGapMin', 'upload_gap_min', 2],
+    ['setUploadGapMax', 'upload_gap_max', 6],
+    ['setOpDelayMin', 'op_delay_min', 0.6],
+    ['setOpDelayMax', 'op_delay_max', 1.8],
+    ['setBatchSize', 'batch_size', 8],
+    ['setBatchBreakMin', 'batch_break_min', 45],
+    ['setBatchBreakMax', 'batch_break_max', 120],
+    ['setStartupDelay', 'startup_delay', 20],
+  ];
+  const EXTRA_NUM_FIELDS = [
+    ['setWatchDebounce', 'watch_debounce_seconds', 1.6],
+    ['setRetryBase', 'retry_base_seconds', 20],
+    ['setRetryMax', 'retry_max_seconds', 300],
+    ['setLoginWait', 'login_wait_minutes', 30],
+  ];
+
+  function cfgNumber(cfg, key, fallback) {
+    const v = cfg ? cfg[key] : undefined;
+    if (v === undefined || v === null || v === '') return fallback;
+    const num = Number(v);
+    return Number.isFinite(num) ? num : fallback;
+  }
+
+  function numValue(id, fallback) {
+    const v = parseFloat(String($(id).value ?? '').trim());
+    return Number.isFinite(v) ? v : fallback;
+  }
+
+  function currentPacePreset() {
+    const el = document.querySelector('input[name="pacePreset"]:checked');
+    return el ? el.value : 'balanced';
+  }
+
+  function selectPacePreset(name) {
+    document.querySelectorAll('input[name="pacePreset"]').forEach((r) => { r.checked = r.value === name; });
+  }
+
+  function fmtSeconds(n) {
+    const v = Math.max(0, Number(n) || 0);
+    if (v >= 60) {
+      const m = Math.floor(v / 60);
+      const s = Math.round(v - m * 60);
+      return s ? `${m}m ${s}s` : `${m}m`;
+    }
+    return `${Number.isInteger(v) ? v : v.toFixed(1)}s`;
+  }
+
+  function fmtRange(lo, hi) {
+    const a = Math.max(0, Number(lo) || 0);
+    const b = Math.max(a, Number(hi) || 0);
+    return a === b ? fmtSeconds(a) : `${fmtSeconds(a)}–${fmtSeconds(b)}`;
+  }
+
+  function updatePaceSummary() {
+    const el = $('paceSummary');
+    if (!el) return;
+    const val = (id, fb) => Math.max(0, numValue(id, fb));
+    const gapLo = val('setUploadGapMin', 2), gapHi = val('setUploadGapMax', 6);
+    const opLo = val('setOpDelayMin', 0.6), opHi = val('setOpDelayMax', 1.8);
+    const batch = Math.round(val('setBatchSize', 8));
+    const brkLo = val('setBatchBreakMin', 45), brkHi = val('setBatchBreakMax', 120);
+    const start = val('setStartupDelay', 20);
+    const parts = [];
+    if (gapHi <= 0 && opHi <= 0 && brkHi <= 0) {
+      parts.push('Pacing is <b>off</b> — uploads run back-to-back as fast as Terabox allows.');
+    } else {
+      let line = `Uploads run <b>one file at a time</b>, resting <b>${fmtRange(gapLo, gapHi)}</b> between files`;
+      if (batch > 0 && brkHi > 0) line += `, with a <b>${fmtRange(brkLo, brkHi)}</b> breather after every <b>${batch}</b> files`;
+      parts.push(line + '.');
+      if (opHi > 0) parts.push(`Small extra pauses of <b>${fmtRange(opLo, opHi)}</b> come before folders, deletes and replacements.`);
+    }
+    if (start > 0) parts.push(`The first automatic sync waits <b>${fmtSeconds(start)}</b> after launch.`);
+    el.innerHTML = parts.join(' ');
+  }
+
+  function applyPacePreset(name) {
+    const preset = PACE_PRESETS[name];
+    if (!preset) { updatePaceSummary(); return; }
+    PACE_FIELDS.forEach(([id, key]) => { if ($(id) && key in preset) $(id).value = String(preset[key]); });
+    updatePaceSummary();
+  }
+
+  function settingsBaseClean() {
+    const raw = ($('setRemoteBase').value || '').trim().replace(/\\/g, '/');
+    return raw.replace(/^\/+|\/+$/g, '') || 'TeraboxSync';
+  }
+
+  function updateRemotePreview() {
+    const base = settingsBaseClean();
+    const name = (S && S.setup && S.setup.local_name) ? S.setup.local_name : 'Folder';
+    $('remotePreview').textContent = `/${base}/${name}`;
+  }
+
+  function openSettings() {
+    if (!S) return;
+    const cfg = S.config;
+    $('setRemoteBase').value = String(cfg.remote_base || '/TeraboxSync').replace(/^\/+/, '') || 'TeraboxSync';
+    $('setMirrorDeletes').checked = !!cfg.mirror_deletes;
+    $('setTray').checked = !!cfg.minimize_to_tray;
+    $('setAutostart').checked = !!cfg.start_with_windows;
+    $('setVisible').checked = !!cfg.visible_browser;
+    const preset = ['gentle', 'balanced', 'brisk', 'custom'].includes(cfg.pace_preset) ? cfg.pace_preset : 'balanced';
+    selectPacePreset(preset);
+    PACE_FIELDS.concat(EXTRA_NUM_FIELDS).forEach(([id, key, fallback]) => {
+      if ($(id)) $(id).value = String(cfgNumber(cfg, key, fallback));
+    });
+    updatePaceSummary();
+    updateRemotePreview();
+    const outBtn = $('btnSignOut2');
+    resetArmed(outBtn);
+    outBtn.hidden = !(S.connection.connected || S.connection.has_saved_session);
+    lastFocusBeforeModal = document.activeElement;
+    $('settingsModal').hidden = false;
+    setTimeout(() => { try { $('setRemoteBase').focus(); $('setRemoteBase').select(); } catch (e) {} }, 70);
+  }
+
+  function closeSettings() {
+    const modal = $('settingsModal');
+    if (modal.hidden) return;
+    modal.hidden = true;
+    resetArmed($('btnSignOut2'));
+    if (lastFocusBeforeModal && typeof lastFocusBeforeModal.focus === 'function') {
+      try { lastFocusBeforeModal.focus(); } catch (e) {}
+    }
+  }
+
+  async function saveSettings() {
+    const btn = $('btnSaveSettings');
+    if (btn.disabled) return;
+    const raw = settingsBaseClean();
+    const values = {
+      remote_base: '/' + raw,
+      mirror_deletes: $('setMirrorDeletes').checked,
+      minimize_to_tray: $('setTray').checked,
+      start_with_windows: $('setAutostart').checked,
+      visible_browser: $('setVisible').checked,
+      pace_preset: currentPacePreset(),
+    };
+    PACE_FIELDS.concat(EXTRA_NUM_FIELDS).forEach(([id, key, fallback]) => {
+      const n = numValue(id, fallback);
+      values[key] = key === 'batch_size' || key === 'login_wait_minutes' ? Math.round(n) : n;
+    });
+    btn.disabled = true;
+    const oldLabel = btn.textContent;
+    btn.textContent = 'Saving…';
+    try {
+      const res = await callApi('save_settings', values);
+      if (!res || !res.ok) {
+        showToast((res && res.error) || 'Could not save settings.', 'error');
+        return;
+      }
+      closeSettings();
+      await refreshState();
+      if (res.changed_remote && S && S.setup.has_folder) {
+        showToast('Destination changed. Your folder will be uploaded to the new location.', 'info', 6000);
+      } else if (res.autostart_failed) {
+        showToast('Settings saved, but Windows startup could not be updated.', 'warn', 6000);
+      } else {
+        showToast('Settings saved', 'success');
+      }
+    } catch (err) {
+      showToast(errText(err), 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = oldLabel;
+    }
+  }
+
+  // ------------------------------------------------------------------ events from Python
+  window.__tsEvent = function (type, payload) {
+    if (type === 'state') {
+      if (!payload) return;
+      if (!S || (payload.revision || 0) >= (S.revision || 0)) {
+        S = payload;
+        render();
+      }
+    } else if (type === 'toast') {
+      showToast(payload.message, payload.kind || 'info');
+    }
+  };
+
+  // ------------------------------------------------------------------ static icons & bindings
+  function injectStaticIcons() {
+    renderWordmark('TERABOX_');
+    $('btnSettings').innerHTML = icon('settings');
+    $('btnCloseSettings').innerHTML = icon('x');
+    $('iconLocal').innerHTML = icon('monitor');
+    $('iconRemote').innerHTML = icon('cloud');
+  }
+
+  function burstFrom(el, colors, scale) {
+    if (!el || reduceMotion()) return;
+    const r = el.getBoundingClientRect();
+    Sparks.pop(r.left + r.width / 2, r.top + r.height / 2, colors, scale);
+  }
+
+  function bindSparkPresses() {
+    const ink = () => cssColor('--phi-ink');
+    const orange = () => cssColor('--phi-orange');
+    const bar = () => cssColor('--phi-bar');
+    document.addEventListener('click', (e) => {
+      const target = e.target && e.target.closest ? e.target : null;
+      const btn = target && target.closest('.btn, .mini-btn');
+      if (!btn || btn.disabled) return;
+      if (btn.classList.contains('btn-primary')) burstFrom(btn, [ink(), orange()], 1);
+      else burstFrom(btn, [ink(), bar()], 0.7);
+    }, true);
+    document.querySelectorAll('.switch input').forEach((input) => {
+      input.addEventListener('change', () => {
+        if (input.checked) burstFrom(input, [ink(), orange()], 0.55);
+      });
+    });
+  }
+
+  function bindEvents() {
+    $('btnSettings').addEventListener('click', openSettings);
+    $('btnCloseSettings').addEventListener('click', closeSettings);
+    $('btnCancelSettings').addEventListener('click', closeSettings);
+    $('settingsModal').addEventListener('mousedown', (e) => { if (e.target === $('settingsModal')) closeSettings(); });
+    $('setRemoteBase').addEventListener('input', updateRemotePreview);
+    $('btnSaveSettings').addEventListener('click', saveSettings);
+
+    // Human-like pace: picking a preset fills the numbers; typing a number switches to Custom.
+    document.querySelectorAll('input[name="pacePreset"]').forEach((radio) => {
+      radio.addEventListener('change', () => {
+        if (radio.checked && radio.value !== 'custom') applyPacePreset(radio.value);
+        updatePaceSummary();
+      });
+    });
+    document.querySelectorAll('.pace-group .num-input').forEach((input) => {
+      input.addEventListener('input', () => {
+        selectPacePreset('custom');
+        updatePaceSummary();
+      });
+    });
+
+
+    $('btnChooseFolder').addEventListener('click', () => runAction('choose'));
+    $('btnPrimary').addEventListener('click', () => runAction($('btnPrimary').dataset.action));
+    $('btnSecondary').addEventListener('click', () => runAction($('btnSecondary').dataset.action));
+    $('btnConnect').addEventListener('click', connectAction);
+
+    $('btnSignOut').addEventListener('click', () => armButton($('btnSignOut'), 'Confirm sign out?', doSignOut));
+    $('btnSignOut2').addEventListener('click', () => armButton($('btnSignOut2'), 'Click again to confirm', doSignOut));
+
+    $('btnOpenLocal').addEventListener('click', async () => {
+      try { const r = await callApi('open_local_folder'); if (r && r.error) showToast(r.error, 'error'); }
+      catch (e) { showToast(errText(e), 'error'); }
+    });
+    $('btnOpenRemote').addEventListener('click', async () => {
+      try { const r = await callApi('open_remote_folder'); if (r && r.error) showToast(r.error, 'error'); }
+      catch (e) { showToast(errText(e), 'error'); }
+    });
+    $('btnLogs').addEventListener('click', async () => {
+      try { const r = await callApi('open_logs_folder'); if (r && r.error) showToast(r.error, 'error'); }
+      catch (e) { showToast(errText(e), 'error'); }
+    });
+    $('btnClearLog').addEventListener('click', () => {
+      if (!S || !S.logs || !S.logs.length) return;
+      logClearSeq = S.logs[S.logs.length - 1].id || Date.now();
+      logSig = '';
+      renderLogs(S);
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !$('settingsModal').hidden) closeSettings();
+    });
+
+    bindSparkPresses();
+  }
+
+  // ------------------------------------------------------------------ init
+  async function init() {
+    if (started || demoMode) return;
+    if (!window.pywebview || !window.pywebview.api) return;
+    started = true;
+    try {
+      const st = await window.pywebview.api.ui_ready();
+      if (st) { S = st; render(); }
+    } catch (err) {
+      console.error(err);
+      showToast('Could not load the app state: ' + errText(err), 'error', 8000);
+    }
+    setInterval(refreshRelativeTimes, 20000);
+  }
+
+  function boot() {
+    if (started) return;
+    if (window.pywebview && window.pywebview.api) { init(); return; }
+    const params = new URLSearchParams(location.search);
+    const demo = params.get('demo');
+    if (demo) startDemo(demo);
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    injectStaticIcons();
+    bindEvents();
+    if (window.pywebview && window.pywebview.api) init();
+    else setTimeout(boot, 450);
+  });
+  window.addEventListener('pywebviewready', () => { if (document.readyState !== 'loading') init(); });
+
+  // ==========================================================================
+  // Demo mode (?demo=syncing|insync|onboarding|connect|login|paused|attention|settings|reconnect)
+  // Only used for local UI previews / screenshots in a normal browser.
+  // ==========================================================================
+  function buildDemoState(kind) {
+    const now = Date.now() / 1000;
+    const emptyProgress = (over = {}) => Object.assign({
+      phase: 'idle', current: '', file_index: 0, file_total: 0, file_progress: 0,
+      done: 0, total: 0, uploaded: 0, deleted: 0, skipped: 0, failed: 0, created_dirs: 0,
+      bytes_uploaded: 0, bytes_total: 0, trigger: '',
+    }, over);
+    const L = (id, level, message, ago) => ({ id, ts: now - ago, level, message });
+    const root = 'C:\\Users\\Alex\\Documents\\Projects';
+    const base = {
+      revision: 1, version: '1.0.0',
+      config: {
+        local_root: root, remote_base: '/TeraboxSync', mirror_deletes: true, minimize_to_tray: true, start_with_windows: true, visible_browser: false, auto_sync: true,
+        pace_preset: 'balanced', upload_gap_min: 2, upload_gap_max: 6, op_delay_min: 0.6, op_delay_max: 1.8, batch_size: 8, batch_break_min: 45, batch_break_max: 120, startup_delay: 20,
+        watch_debounce_seconds: 1.6, retry_base_seconds: 20, retry_max_seconds: 300, login_wait_minutes: 30,
+      },
+      setup: { has_folder: true, folder_missing: false, local_root: root, local_name: 'Projects', remote_root: '/TeraboxSync/Projects', remote_base: '/TeraboxSync' },
+      connection: { connected: true, login_active: false, has_saved_session: true, visible_browser: false },
+      sync: { paused: false, busy: false, phase: 'idle', current: '' },
+      progress: emptyProgress(),
+      stats: { files: 128, bytes: 4812345678, dirs: 14, last_sync_at: now - 180, last_result: 'ok', last_error: '' },
+      logs: [
+        L(1, 'folder', 'Created folder on Terabox: design', 212),
+        L(2, 'delete', 'Deleted from Terabox: archive/old-draft.docx', 208),
+        L(3, 'upload', 'Uploaded: notes/roadmap.md', 202),
+        L(4, 'info', "Replacing previous version of 'notes/roadmap.md' on Terabox…", 200),
+        L(5, 'upload', 'Uploaded: reports/Q3-summary.pdf', 196),
+        L(6, 'success', 'Sync complete (4 uploaded, 1 deleted, 121 unchanged).', 185),
+      ],
+    };
+
+    if (kind === 'onboarding') {
+      return Object.assign(base, {
+        revision: 2,
+        config: Object.assign({}, base.config, { local_root: '', mirror_deletes: true, start_with_windows: false }),
+        setup: { has_folder: false, folder_missing: false, local_root: '', local_name: '', remote_root: '', remote_base: '/TeraboxSync' },
+        connection: { connected: false, login_active: false, has_saved_session: false, visible_browser: false },
+        stats: { files: 0, bytes: 0, dirs: 0, last_sync_at: null, last_result: 'idle', last_error: '' },
+        logs: [L(1, 'info', 'Terabox Sync is ready.', 2)],
+      });
+    }
+    if (kind === 'connect') {
+      return Object.assign(base, {
+        connection: { connected: false, login_active: false, has_saved_session: false, visible_browser: false },
+        stats: { files: 0, bytes: 0, dirs: 0, last_sync_at: null, last_result: 'idle', last_error: '' },
+        logs: [L(1, 'info', 'Terabox Sync is ready.', 9), L(2, 'info', 'Folder selected. Your mirror is being prepared.', 4)],
+      });
+    }
+    if (kind === 'reconnect') {
+      return Object.assign(base, {
+        connection: { connected: false, login_active: false, has_saved_session: true, visible_browser: false },
+        logs: [L(1, 'success', 'Connected to Terabox.', 4000), L(2, 'warn', "Your Terabox session has expired. Click 'Connect Terabox' to sign in again.", 40)],
+      });
+    }
+    if (kind === 'login') {
+      return Object.assign(base, {
+        connection: { connected: false, login_active: true, has_saved_session: true, visible_browser: false },
+        logs: [L(1, 'info', 'Terabox Sync is ready.', 12), L(2, 'info', 'Opening Chrome — please sign in to Terabox in the window that appears.', 3)],
+        stats: Object.assign({}, base.stats, { files: 0, bytes: 0, dirs: 0, last_sync_at: null, last_result: 'idle' }),
+      });
+    }
+    if (kind === 'paused') {
+      return Object.assign(base, {
+        sync: { paused: true, busy: false, phase: 'idle', current: '' },
+        logs: [L(1, 'success', 'Sync complete (2 uploaded, 124 unchanged).', 120), L(2, 'info', 'Auto-sync paused. New changes will sync when you resume.', 30)],
+      });
+    }
+    if (kind === 'syncing') {
+      return Object.assign(base, {
+        sync: { paused: false, busy: true, phase: 'uploading', current: 'design/logo-refresh.png' },
+        progress: emptyProgress({
+          phase: 'uploading', current: 'design/logo-refresh.png', file_index: 3, file_total: 7, file_progress: 0.58,
+          done: 4, total: 7, uploaded: 3, deleted: 1, skipped: 121, failed: 0, created_dirs: 1,
+          bytes_uploaded: 182452224, bytes_total: 310378496, trigger: 'manual',
+        }),
+        stats: Object.assign({}, base.stats, { files: 124, last_result: 'syncing' }),
+        logs: [
+          L(5, 'info', 'Scanning your folder…', 26),
+          L(6, 'success', 'Connected to Terabox.', 25),
+          L(7, 'upload', 'Uploaded: assets/banner.png', 21),
+          L(8, 'folder', 'Created folder on Terabox: design', 18),
+          L(9, 'delete', 'Deleted from Terabox: archive/old-draft.docx', 15),
+          L(10, 'upload', 'Uploaded: notes/roadmap.md', 11),
+          L(11, 'info', "Replacing previous version of 'notes/roadmap.md' on Terabox…", 9),
+          L(12, 'upload', 'Uploaded: reports/Q3-summary.pdf', 6),
+        ],
+      });
+    }
+    if (kind === 'attention') {
+      return Object.assign(base, {
+        progress: emptyProgress({ phase: 'idle', current: '', file_total: 6, file_index: 6, done: 6, total: 6, uploaded: 5, deleted: 0, skipped: 121, failed: 1, bytes_uploaded: 231424000, bytes_total: 231424000, trigger: 'manual' }),
+        stats: Object.assign({}, base.stats, { files: 124, last_result: 'partial', last_error: '' }),
+        logs: [
+          L(1, 'folder', 'Created folder on Terabox: design', 24),
+          L(2, 'upload', 'Uploaded: design/logo-refresh.png', 20),
+          L(3, 'error', "Could not upload 'videos/demo-reel.mp4': Timed out waiting for 'demo-reel.mp4' to finish uploading.", 13),
+          L(4, 'warn', 'Sync finished with 1 issue. It will retry automatically.', 12),
+        ],
+      });
+    }
+    if (kind === 'settings') {
+      const st = buildDemoState('insync');
+      return st;
+    }
+    return base;
+  }
+
+  function startDemo(kind) {
+    demoMode = kind || 'insync';
+    S = buildDemoState(demoMode);
+    render();
+    if (demoMode === 'settings') setTimeout(openSettings, 80);
+    setInterval(refreshRelativeTimes, 20000);
+  }
+
+  function demoApi(name, ...args) {
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        if (name === 'get_state') return resolve(S);
+        if (name === 'save_settings') {
+          const values = args[0] || {};
+          S = Object.assign({}, S, { config: Object.assign({}, S.config, values), revision: (S.revision || 0) + 1 });
+          const name2 = S.setup.local_name || 'Folder';
+          S.setup = Object.assign({}, S.setup, { remote_base: values.remote_base || '/TeraboxSync', remote_root: `${(values.remote_base || '/TeraboxSync').replace(/\/+$/, '')}/${name2}` });
+          return resolve({ ok: true, settings: S.config, changed_remote: false, autostart_failed: false });
+        }
+        if (name === 'choose_folder' || name === 'connect_terabox' || name === 'cancel_login') {
+          showToast('This is a preview — actions are disabled in demo mode.', 'info');
+          return resolve({ ok: false });
+        }
+        if (name === 'sign_out') {
+          showToast('This is a preview — actions are disabled in demo mode.', 'info');
+          return resolve({ ok: true });
+        }
+        resolve({ ok: true });
+      }, 60);
+    });
+  }
+})();

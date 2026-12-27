@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en" data-phi-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Terabox Sync</title>
+  <link rel="stylesheet" href="fonts.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="grain" aria-hidden="true"></div>
+
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" id="brandMark" aria-hidden="true"></div>
+        <span class="brand-rule" aria-hidden="true"></span>
+        <span class="brand-sub">Folder mirror</span>
+      </div>
+      <div class="topbar-right">
+        <div class="pill" id="connPill"><span class="dot"></span><span id="connPillText">Starting…</span></div>
+        <button class="icon-btn" id="btnSettings" title="Settings" aria-label="Settings"></button>
+      </div>
+    </header>
+
+    <main class="content" id="content">
+      <!-- HERO -->
+      <section class="hero tone-idle" id="hero">
+        <div class="hero-main">
+          <div class="eyebrow"><span class="eyebrow-dot" id="eyebrowDot"></span><span id="heroEyebrow">SYNC STATUS</span></div>
+          <h1 id="heroTitle">Getting things ready…</h1>
+          <p class="hero-sub" id="heroSub">Connecting to Terabox Sync.</p>
+
+          <div class="progress-area" id="progressArea" hidden>
+            <div class="progress-meta"><span id="progressLabel"></span><span id="progressPct"></span></div>
+            <div class="progress-track" id="progressTrack"><div class="progress-fill" id="progressFill"></div></div>
+          </div>
+        </div>
+
+        <div class="hero-side">
+          <div class="hero-actions" id="heroActions">
+            <button class="btn btn-primary btn-lg" id="btnPrimary">Sync Now</button>
+            <button class="btn btn-ghost btn-lg" id="btnSecondary">Pause</button>
+          </div>
+          <div class="hero-last" id="heroLast"></div>
+        </div>
+
+        <div class="stats" id="statsRow">
+          <div class="stat">
+            <div class="stat-label">Uploaded</div>
+            <div class="stat-value" id="statUploaded">0</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">Deleted</div>
+            <div class="stat-value" id="statDeleted">0</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">Remaining</div>
+            <div class="stat-value" id="statRemaining">0</div>
+          </div>
+          <div class="stat" id="statFailedWrap">
+            <div class="stat-label">Needs attention</div>
+            <div class="stat-value" id="statFailed">0</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">Synced files</div>
+            <div class="stat-value" id="statSynced">0</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CARDS -->
+      <section class="grid">
+        <div class="col col-left">
+          <!-- Folder card -->
+          <section class="card folder-card">
+            <div class="card-head">
+              <div class="card-title"><span class="step-badge" id="folderStep">1</span><span>Sync folder</span></div>
+              <button class="btn btn-secondary btn-small" id="btnChooseFolder">Choose folder</button>
+            </div>
+
+            <div class="folder-empty" id="folderEmpty">
+              <div class="empty-art" id="folderEmptyArt"></div>
+              <div class="empty-text">
+                <div class="empty-title" id="folderEmptyTitle">Choose a folder on this PC</div>
+                <div class="empty-sub" id="folderEmptySub">Every file and subfolder inside it will appear in your Terabox account with the same structure.</div>
+              </div>
+            </div>
+
+            <div class="folder-info" id="folderInfo" hidden>
+              <div class="path-row">
+                <div class="path-icon local" id="iconLocal"></div>
+                <div class="path-text">
+                  <div class="path-label">This PC</div>
+                  <div class="path-value" id="localPath">—</div>
+                </div>
+                <button class="mini-btn" id="btnOpenLocal" title="Open in File Explorer">Open</button>
+              </div>
+              <div class="path-connector"><span class="line"></span><span class="connector-label">mirrors to</span><span class="line"></span></div>
+              <div class="path-row">
+                <div class="path-icon remote" id="iconRemote"></div>
+                <div class="path-text">
+                  <div class="path-label">Terabox</div>
+                  <div class="path-value" id="remotePath">—</div>
+                </div>
+                <button class="mini-btn" id="btnOpenRemote" title="Open this folder on terabox.com">Open</button>
+              </div>
+              <div class="folder-hint" id="folderHint"></div>
+            </div>
+          </section>
+
+          <!-- Account card -->
+          <section class="card account-card">
+            <div class="card-head">
+              <div class="card-title"><span class="step-badge" id="accountStep">2</span><span>Terabox account</span></div>
+              <span class="badge off" id="accountBadge">Not connected</span>
+            </div>
+            <div class="account-body">
+              <div class="account-text" id="accountText">Connect your Terabox account once. The sign-in is remembered on this PC and reused in the background.</div>
+              <div class="account-actions">
+                <button class="btn btn-secondary" id="btnConnect">Connect Terabox</button>
+                <button class="btn btn-text" id="btnSignOut" hidden>Sign out</button>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div class="col col-right">
+          <!-- Activity card -->
+          <section class="card activity-card">
+            <div class="card-head">
+              <div class="card-title"><span class="activity-title-dot"></span><span>Activity</span></div>
+              <button class="btn btn-text btn-small" id="btnClearLog" title="Clear the activity list">Clear</button>
+            </div>
+            <div class="activity" id="activityList" role="log" aria-live="polite"></div>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span id="footerLeft">Terabox Sync</span>
+      <span class="footer-right">
+        <button class="link-btn" id="btnLogs">Open logs</button>
+        <span class="sep">·</span>
+        <span>Private — files go straight from this PC to your Terabox account</span>
+      </span>
+    </footer>
+  </div>
+
+  <!-- Settings modal -->
+  <div class="modal-backdrop" id="settingsModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="modal-head">
+        <div>
+          <div class="modal-title" id="settingsTitle">Settings</div>
+          <div class="modal-sub">Tune how Terabox Sync mirrors your folder.</div>
+        </div>
+        <button class="icon-btn" id="btnCloseSettings" aria-label="Close settings"></button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label class="field-label" for="setRemoteBase">Terabox destination</label>
+          <div class="input-prefix">
+            <span class="input-slash">/</span>
+            <input id="setRemoteBase" type="text" spellcheck="false" autocomplete="off" placeholder="TeraboxSync">
+          </div>
+          <div class="field-help">Your folder is mirrored to <code id="remotePreview">/TeraboxSync/Folder</code>. Changing the destination uploads your folder there from scratch.</div>
+        </div>
+
+        <div class="group-label">Sync behavior</div>
+        <div class="setting-group">
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Mirror deletions</div>
+              <div class="setting-sub">When you delete something locally, remove the matching item on Terabox too. Deleted items go to Terabox's recycle bin.</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="setMirrorDeletes"><span class="slider"></span></label>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Minimize to system tray</div>
+              <div class="setting-sub">Keep syncing in the background when you close the window. Click the tray icon to reopen it.</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="setTray"><span class="slider"></span></label>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Start with Windows</div>
+              <div class="setting-sub">Launch Terabox Sync quietly in the tray when you sign in to Windows.</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="setAutostart"><span class="slider"></span></label>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Show the browser window</div>
+              <div class="setting-sub">Compatibility mode. Keeps a visible Chrome window open while syncing, in case Terabox blocks background uploads.</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="setVisible"><span class="slider"></span></label>
+          </div>
+        </div>
+
+        <div class="group-label">Human-like pace</div>
+        <div class="setting-group pace-group">
+          <div class="pace-intro">
+            <div class="setting-title">One file at a time, with natural pauses</div>
+            <div class="setting-sub">Random waits between uploads keep the sync gentle, so Terabox sees ordinary human activity instead of a bot. Slower is perfectly fine — your files still arrive exactly the same.</div>
+          </div>
+          <div class="segmented" role="radiogroup" aria-label="Pace preset">
+            <label><input type="radio" name="pacePreset" id="setPaceGentle" value="gentle"><span>Gentle</span></label>
+            <label><input type="radio" name="pacePreset" id="setPaceBalanced" value="balanced"><span>Balanced</span></label>
+            <label><input type="radio" name="pacePreset" id="setPaceBrisk" value="brisk"><span>Brisk</span></label>
+            <label><input type="radio" name="pacePreset" id="setPaceCustom" value="custom"><span>Custom</span></label>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Pause between files</div>
+              <div class="setting-sub">A random wait before each upload starts.</div>
+            </div>
+            <div class="range-inputs">
+              <input class="num-input" id="setUploadGapMin" type="number" min="0" max="600" step="0.5" inputmode="decimal" aria-label="Minimum pause between files, seconds">
+              <span class="range-sep">to</span>
+              <input class="num-input" id="setUploadGapMax" type="number" min="0" max="600" step="0.5" inputmode="decimal" aria-label="Maximum pause between files, seconds">
+              <span class="unit">sec</span>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Pause before each action</div>
+              <div class="setting-sub">A short wait before creating a folder, deleting, or replacing a file.</div>
+            </div>
+            <div class="range-inputs">
+              <input class="num-input" id="setOpDelayMin" type="number" min="0" max="120" step="0.1" inputmode="decimal" aria-label="Minimum pause before an action, seconds">
+              <span class="range-sep">to</span>
+              <input class="num-input" id="setOpDelayMax" type="number" min="0" max="120" step="0.1" inputmode="decimal" aria-label="Maximum pause before an action, seconds">
+              <span class="unit">sec</span>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Take a breather after</div>
+              <div class="setting-sub">Pause longer after this many uploads. Set to 0 to never take a batch break.</div>
+            </div>
+            <div class="range-inputs">
+              <input class="num-input" id="setBatchSize" type="number" min="0" max="500" step="1" inputmode="numeric" aria-label="Uploads per batch">
+              <span class="unit">files</span>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Length of the breather</div>
+              <div class="setting-sub">A longer random rest after every batch, like stepping away from the keyboard.</div>
+            </div>
+            <div class="range-inputs">
+              <input class="num-input" id="setBatchBreakMin" type="number" min="0" max="3600" step="1" inputmode="numeric" aria-label="Minimum batch break, seconds">
+              <span class="range-sep">to</span>
+              <input class="num-input" id="setBatchBreakMax" type="number" min="0" max="3600" step="1" inputmode="numeric" aria-label="Maximum batch break, seconds">
+              <span class="unit">sec</span>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Wait after launch</div>
+              <div class="setting-sub">Lets your PC settle before the first automatic sync. <b>Sync Now</b> skips this wait.</div>
+            </div>
+            <div class="range-inputs">
+              <input class="num-input" id="setStartupDelay" type="number" min="0" max="3600" step="1" inputmode="numeric" aria-label="Startup delay, seconds">
+              <span class="unit">sec</span>
+            </div>
+          </div>
+          <div class="pace-summary" id="paceSummary"></div>
+        </div>
+
+        <div class="group-label">Watching, retries &amp; sign-in</div>
+        <div class="setting-group">
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Detect changes after</div>
+              <div class="setting-sub">How long a file must stay unchanged before it is uploaded.</div>
+            </div>
+            <div class="range-inputs">
+              <input class="num-input" id="setWatchDebounce" type="number" min="0.5" max="120" step="0.1" inputmode="decimal" aria-label="Change detection delay, seconds">
+              <span class="unit">sec</span>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Retry after an error</div>
+              <div class="setting-sub">First wait before retrying, doubling on each further failure.</div>
+            </div>
+            <div class="range-inputs">
+              <input class="num-input" id="setRetryBase" type="number" min="1" max="600" step="1" inputmode="numeric" aria-label="First retry wait, seconds">
+              <span class="unit">sec</span>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Longest retry wait</div>
+              <div class="setting-sub">Retries back off up to this delay and never grow past it.</div>
+            </div>
+            <div class="range-inputs">
+              <input class="num-input" id="setRetryMax" type="number" min="1" max="7200" step="1" inputmode="numeric" aria-label="Longest retry wait, seconds">
+              <span class="unit">sec</span>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Chrome sign-in wait</div>
+              <div class="setting-sub">How long the sign-in window waits for you to finish with Google, email or phone before it gives up.</div>
+            </div>
+            <div class="range-inputs">
+              <input class="num-input" id="setLoginWait" type="number" min="3" max="240" step="1" inputmode="numeric" aria-label="Sign-in wait, minutes">
+              <span class="unit">min</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-text danger-text" id="btnSignOut2">Sign out of Terabox</button>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" id="btnCancelSettings">Cancel</button>
+        <button class="btn btn-primary" id="btnSaveSettings">Save changes</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+  <div class="sparks" id="sparkLayer" aria-hidden="true"></div>
+  <script src="app.js"></script>
+</body>
+</html>

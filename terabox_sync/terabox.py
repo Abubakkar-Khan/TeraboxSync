@@ -1,0 +1,912 @@
+"""Terabox client: drives the user's signed-in Terabox web session.
+
+Design
+------
+* A dedicated, persistent Chrome profile (owned by the app) keeps the Terabox
+  login between runs.  The user signs in once in a normal Chrome window.
+* Metadata operations (list / mkdir / delete) use Terabox's own authenticated
+  web API through Playwright's request context (shares the browser cookies).
+* File uploads are performed by Terabox's *real* uploader on the web page:
+  we open the destination folder URL and feed the file to the page's upload
+  input.  Terabox then handles precreate / signing / chunking / commit itself,
+  which is the most reliable and future-proof path.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import threading
+import time
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Iterable, Optional
+
+BASE_URL = "https://www.terabox.com"
+MAIN_URL = BASE_URL + "/main?category=all"
+
+TOKEN_JS = """() => {
+  try {
+    const s = window.__INITIAL_STATE__ || {};
+    const t = window.templateData || {};
+    return s.bdstoken || t.bdstoken || "";
+  } catch (e) { return ""; }
+}"""
+
+FILE_INPUT_SELECTORS = [
+    'input[name="html5uploader"]:not([webkitdirectory])',
+    '.upload-wrapper input[type="file"]:not([webkitdirectory])',
+    'input[type="file"]:not([webkitdirectory])',
+]
+
+ERRNO_TEXT = {
+    -6: "Your Terabox session has expired. Please reconnect your account.",
+    -7: "Access denied, or the folder name is not valid.",
+    -8: "A file or folder with that name already exists on Terabox.",
+    -9: "The item no longer exists on Terabox.",
+    -10: "Your Terabox storage is full.",
+    -11: "The parent folder does not exist on Terabox.",
+    -12: "That action is not allowed right now. Please try again.",
+}
+
+
+class TeraboxError(Exception):
+    def __init__(self, message: str, code: Optional[int] = None):
+        super().__init__(message)
+        self.message = message
+        self.code = code
+
+
+class AuthExpired(TeraboxError):
+    """The stored Terabox session is missing or has expired."""
+
+
+class RemoteNotFound(TeraboxError):
+    """A remote folder could not be listed (usually because it does not exist yet)."""
+
+
+class TeraboxApiError(TeraboxError):
+    pass
+
+
+@dataclass
+class RemoteEntry:
+    name: str
+    path: str
+    is_dir: bool
+    size: int = 0
+    mtime: int = 0
+    fs_id: int = 0
+
+
+def _errno(data: dict) -> int:
+    raw = data.get("errno", data.get("code", -1))
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return -1
+
+
+def _to_int(value, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _message(data: dict, fallback: str = "") -> str:
+    for key in ("show_msg", "errmsg", "msg", "error"):
+        val = data.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return fallback
+
+
+def _raise_for_errno(data: dict, default: str) -> None:
+    code = _errno(data)
+    if code == 0:
+        return
+    if code == -6:
+        raise AuthExpired(ERRNO_TEXT.get(-6, "Terabox session expired."), code)
+    msg = _message(data) or ERRNO_TEXT.get(code) or f"{default} (Terabox error {code})"
+    raise TeraboxApiError(msg, code)
+
+
+def _chunks(items: list, size: int) -> Iterable[list]:
+    for i in range(0, len(items), size):
+        yield items[i : i + size]
+
+
+def _chrome_major_version() -> str:
+    try:
+        import winreg
+
+        candidates = [
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Google\Chrome\BLBeacon"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Google\Chrome\BLBeacon"),
+            (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Google\Chrome\BLBeacon"),
+        ]
+        for hive, key in candidates:
+            try:
+                with winreg.OpenKey(hive, key) as handle:
+                    version, _ = winreg.QueryValueEx(handle, "version")
+                    major = str(version).split(".")[0]
+                    if major.isdigit():
+                        return major
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return "134"
+
+
+def _chrome_install_paths() -> list[str]:
+    pf = os.environ.get("PROGRAMFILES", r"C:\Program Files")
+    pf86 = os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")
+    lad = os.environ.get("LOCALAPPDATA", "")
+    return [
+        os.path.join(pf, r"Google\Chrome\Application\chrome.exe"),
+        os.path.join(pf86, r"Google\Chrome\Application\chrome.exe"),
+        os.path.join(lad, r"Google\Chrome\Application\chrome.exe"),
+    ]
+
+
+def _edge_install_paths() -> list[str]:
+    pf = os.environ.get("PROGRAMFILES", r"C:\Program Files")
+    pf86 = os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")
+    return [
+        os.path.join(pf86, r"Microsoft\Edge\Application\msedge.exe"),
+        os.path.join(pf, r"Microsoft\Edge\Application\msedge.exe"),
+    ]
+
+
+def find_browser_exe() -> Optional[str]:
+    """Path of the installed Google Chrome (preferred) or Microsoft Edge executable."""
+    for path in _chrome_install_paths() + _edge_install_paths():
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def _free_local_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+class TeraboxClient:
+    def __init__(self, profile_dir: Path | str, visible_browser: bool = False):
+        self.profile_dir = Path(profile_dir)
+        self.visible_browser = bool(visible_browser)
+        self._pw = None
+        self._ctx = None
+        self._page = None
+        self._headless: Optional[bool] = None
+        self._bdstoken = ""
+        self._closed_manually = False
+        self._abort = threading.Event()
+        self._login_proc: Optional[subprocess.Popen] = None
+
+    def abort(self) -> None:
+        """Ask an in-flight upload to stop as soon as possible (used when quitting)."""
+        self._abort.set()
+
+    # ------------------------------------------------------------------ setup
+    def _ensure_pw(self):
+        if self._pw is None:
+            from playwright.sync_api import sync_playwright
+
+            self._pw = sync_playwright().start()
+        return self._pw
+
+    @staticmethod
+    def _channel_candidates() -> list[Optional[str]]:
+        out: list[Optional[str]] = []
+        if any(os.path.exists(p) for p in _chrome_install_paths()):
+            out.append("chrome")
+        if any(os.path.exists(p) for p in _edge_install_paths()):
+            out.append("msedge")
+        out.append(None)  # Playwright's bundled Chromium, if installed
+        return out
+
+    def _route_handler(self, route):
+        try:
+            if route.request.resource_type in ("image", "media", "font"):
+                route.abort()
+            else:
+                route.continue_()
+        except Exception:
+            try:
+                route.continue_()
+            except Exception:
+                pass
+
+    def _launch(self, headless: bool, block_assets: bool = True) -> None:
+        self.close()
+        pw = self._ensure_pw()
+        self.profile_dir.mkdir(parents=True, exist_ok=True)
+        args = [
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-blink-features=AutomationControlled",
+            "--disable-background-timer-throttling",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
+            "--disable-features=Translate,MediaRouter,OptimizationHints,CalculateNativeWinOcclusion",
+            "--disable-popup-blocking",
+        ]
+        if headless:
+            args.append("--window-size=1366,900")
+        kwargs = dict(
+            user_data_dir=str(self.profile_dir),
+            headless=headless,
+            args=args,
+            viewport={"width": 1366, "height": 860},
+            locale="en-US",
+            accept_downloads=False,
+            ignore_default_args=["--enable-automation"],
+        )
+        if headless:
+            major = _chrome_major_version()
+            kwargs["user_agent"] = (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                f"(KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+            )
+        last_error: Optional[Exception] = None
+        for channel in self._channel_candidates():
+            try:
+                kw = dict(kwargs)
+                if channel:
+                    kw["channel"] = channel
+                ctx = pw.chromium.launch_persistent_context(**kw)
+                self._ctx = ctx
+                self._headless = headless
+                self._bdstoken = ""
+                if block_assets:
+                    ctx.route("**/*", self._route_handler)
+                self._page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                return
+            except Exception as exc:  # try next browser
+                last_error = exc
+                self._ctx = None
+                self._page = None
+                continue
+        raise TeraboxError(
+            "Could not start Google Chrome for Terabox Sync. Make sure Google Chrome or Microsoft Edge is installed. "
+            f"Details: {last_error}"
+        )
+
+    def close(self) -> None:
+        ctx = self._ctx
+        self._ctx = None
+        self._page = None
+        self._bdstoken = ""
+        self._headless = None
+        if ctx is not None:
+            try:
+                ctx.close()
+            except Exception:
+                pass
+
+    def shutdown(self) -> None:
+        proc = self._login_proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        self.close()
+        pw = self._pw
+        self._pw = None
+        if pw is not None:
+            try:
+                pw.stop()
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------ pages
+    def _want_headless(self) -> bool:
+        return not self.visible_browser
+
+    def _context_alive(self) -> bool:
+        if self._ctx is None:
+            return False
+        try:
+            _ = self._ctx.pages
+            return True
+        except Exception:
+            return False
+
+    def _ensure_ready(self) -> None:
+        want = self._want_headless()
+        if not self._context_alive() or self._headless != want:
+            if self._ctx is not None and self._headless != want:
+                self.close()
+            elif self._ctx is not None and not self._context_alive():
+                self._ctx = None
+                self._page = None
+            if self._ctx is None:
+                self._launch(want)
+        if self._page is None or self._page.is_closed():
+            pages = []
+            try:
+                pages = [p for p in self._ctx.pages if not p.is_closed()]
+            except Exception:
+                pass
+            self._page = pages[0] if pages else self._ctx.new_page()
+
+    def _wait_for_app(self, page, timeout_ms: int = 35000) -> str:
+        deadline = time.time() + timeout_ms / 1000.0
+        last_url = ""
+        while time.time() < deadline:
+            if page.is_closed():
+                raise AuthExpired("The Terabox browser window was closed.")
+            try:
+                last_url = page.url
+            except Exception:
+                last_url = ""
+            if "/login" in last_url or "/passport" in last_url:
+                raise AuthExpired("You are not signed in to Terabox.")
+            token = ""
+            try:
+                token = page.evaluate(TOKEN_JS) or ""
+            except Exception:
+                token = ""
+            if token and "/main" in last_url:
+                self._bdstoken = token
+                return token
+            try:
+                page.wait_for_timeout(350)
+            except Exception:
+                time.sleep(0.35)
+        if "/login" in last_url:
+            raise AuthExpired("You are not signed in to Terabox.")
+        raise AuthExpired("Terabox did not finish loading your session. Please reconnect.")
+
+    def _ensure_main(self):
+        self._ensure_ready()
+        page = self._page
+        url = ""
+        try:
+            url = page.url
+        except Exception:
+            pass
+        if "/main" in url and "/login" not in url:
+            token = ""
+            try:
+                token = page.evaluate(TOKEN_JS) or ""
+            except Exception:
+                token = ""
+            if token:
+                self._bdstoken = token
+                return page
+        try:
+            page.goto(MAIN_URL, wait_until="domcontentloaded", timeout=45000)
+        except Exception as exc:
+            if page.is_closed():
+                raise TeraboxError("The Terabox browser window was closed.") from exc
+            # A slow page can still finish booting; _wait_for_app will decide.
+        self._wait_for_app(page)
+        return page
+
+    def check_session(self) -> bool:
+        """Return True when the saved browser profile is signed in to Terabox."""
+        try:
+            self._ensure_main()
+            return True
+        except AuthExpired:
+            return False
+
+    def login_interactive(self, cancel_event, timeout_s: Optional[int] = None) -> bool:
+        """Open a real, visible Chrome window so the user can sign in at their own pace.
+
+        The window is ordinary Chrome started directly by the app (not launched by
+        Playwright).  That matters for sign-in: Google rejects "this browser or app
+        may not be secure" when Chrome carries automation switches, while a normal
+        Chrome window signs in with Google, email or phone without trouble.  The app
+        only attaches over the local DevTools port to watch the page and closes the
+        window gracefully once the Terabox session is live, so cookies are flushed
+        and the session is reused headlessly afterwards.
+
+        Runs in the caller's (engine) thread.  Returns True on success.
+        """
+        timeout_s = int(timeout_s or 30 * 60)
+        self.close()
+        exe = find_browser_exe()
+        if exe:
+            result = self._login_with_normal_chrome(exe, cancel_event, timeout_s)
+            if result is not None:
+                return result
+        return self._login_with_playwright(cancel_event, timeout_s)
+
+    def _login_with_normal_chrome(self, exe: str, cancel_event, timeout_s: int) -> Optional[bool]:
+        """Sign-in in a plain Chrome window, observed over CDP.
+
+        Returns True/False, or None when the normal window could not be driven
+        (the caller then falls back to the Playwright-launched window).
+        """
+        pw = self._ensure_pw()
+        self.profile_dir.mkdir(parents=True, exist_ok=True)
+        port = _free_local_port()
+        args = [
+            exe,
+            f"--user-data-dir={self.profile_dir}",
+            f"--remote-debugging-port={port}",
+            "--remote-debugging-address=127.0.0.1",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-features=Translate,MediaRouter",
+            "--window-size=1280,880",
+            MAIN_URL,
+        ]
+        try:
+            proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            return None
+        self._login_proc = proc
+        browser = None
+        try:
+            endpoint = None
+            deadline = time.time() + 30.0
+            while time.time() < deadline:
+                if cancel_event.is_set():
+                    return False
+                if proc.poll() is not None:
+                    return None  # Chrome exited right away — let the fallback handle it.
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1.0) as resp:
+                        info = json.loads(resp.read().decode("utf-8", "replace"))
+                    if info.get("webSocketDebuggerUrl"):
+                        endpoint = f"http://127.0.0.1:{port}"
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.25)
+            if endpoint is None:
+                return None
+            try:
+                browser = pw.chromium.connect_over_cdp(endpoint)
+            except Exception:
+                return None
+            ctx = browser.contexts[0] if browser.contexts else browser.new_context()
+            deadline = time.time() + timeout_s
+            while time.time() < deadline:
+                if cancel_event.is_set():
+                    return False
+                if proc.poll() is not None:
+                    return False  # the user closed the sign-in window
+                try:
+                    pages = [p for p in ctx.pages if not p.is_closed()]
+                except Exception:
+                    return False
+                for p in pages:
+                    try:
+                        url = p.url
+                        if "terabox.com" not in url:
+                            continue
+                        if "/login" in url or "/passport" in url:
+                            continue
+                        if "/main" not in url and "/disk" not in url and "/all" not in url:
+                            continue
+                        token = p.evaluate(TOKEN_JS) or ""
+                        if token:
+                            self._bdstoken = token
+                            # Let the page finish writing cookies / local storage.
+                            try:
+                                p.wait_for_timeout(2500)
+                            except Exception:
+                                time.sleep(2.5)
+                            return True
+                    except Exception:
+                        continue
+                time.sleep(0.9)
+            return False
+        finally:
+            try:
+                if browser is not None:
+                    cdp = None
+                    try:
+                        for ctx_ in browser.contexts:
+                            pages_ = [p for p in ctx_.pages if not p.is_closed()]
+                            if pages_:
+                                cdp = ctx_.new_cdp_session(pages_[0])
+                                break
+                    except Exception:
+                        cdp = None
+                    if cdp is not None:
+                        try:
+                            cdp.send("Browser.close")  # graceful: Chrome flushes cookies to disk
+                        except Exception:
+                            pass
+                    try:
+                        browser.close()
+                    except Exception:
+                        pass
+            finally:
+                self._wait_proc_exit(proc)
+                self._login_proc = None
+                self._bdstoken = ""
+                # Give Chrome a moment to release the profile lock before the next launch.
+                time.sleep(0.4)
+
+    @staticmethod
+    def _wait_proc_exit(proc: subprocess.Popen, timeout: float = 12.0) -> None:
+        try:
+            proc.wait(timeout=timeout)
+            return
+        except Exception:
+            pass
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=4.0)
+            return
+        except Exception:
+            pass
+        try:
+            proc.kill()
+            proc.wait(timeout=3.0)
+        except Exception:
+            pass
+
+    def _login_with_playwright(self, cancel_event, timeout_s: int) -> bool:
+        """Fallback sign-in window launched by Playwright (used when no Chrome/Edge was found)."""
+        self.close()
+        self._launch(headless=False, block_assets=False)
+        page = self._page
+        try:
+            try:
+                page.goto(MAIN_URL, wait_until="domcontentloaded", timeout=60000)
+            except Exception:
+                pass
+            deadline = time.time() + timeout_s
+            while time.time() < deadline:
+                if cancel_event.is_set():
+                    return False
+                try:
+                    pages = [p for p in self._ctx.pages if not p.is_closed()]
+                except Exception:
+                    return False
+                if not pages:
+                    return False
+                for p in pages:
+                    try:
+                        url = p.url
+                        if "/login" in url or "/passport" in url or "terabox.com" not in url:
+                            continue
+                        if "/main" not in url and "/disk" not in url and "/all" not in url:
+                            continue
+                        token = p.evaluate(TOKEN_JS) or ""
+                        if token:
+                            self._bdstoken = token
+                            # Let cookies / storage flush before closing the browser.
+                            try:
+                                p.wait_for_timeout(2500)
+                            except Exception:
+                                time.sleep(2.5)
+                            return True
+                    except Exception:
+                        continue
+                time.sleep(0.8)
+            return False
+        finally:
+            try:
+                self.close()
+            except Exception:
+                pass
+
+    def sign_out(self) -> None:
+        """Close the browser and forget the stored Terabox login."""
+        self.close()
+        profile = self.profile_dir
+        if profile.exists():
+            import shutil
+
+            for attempt in range(5):
+                try:
+                    shutil.rmtree(profile)
+                    break
+                except Exception:
+                    time.sleep(0.5)
+        profile.mkdir(parents=True, exist_ok=True)
+
+    # ------------------------------------------------------------------ API
+    def _api(self, endpoint: str, method: str = "GET", params: Optional[dict] = None, form: Optional[dict] = None, timeout: int = 45000) -> dict:
+        page = self._ensure_main()
+        token = self._bdstoken
+        if not token:
+            try:
+                token = page.evaluate(TOKEN_JS) or ""
+            except Exception:
+                token = ""
+        if not token:
+            raise AuthExpired("You are not signed in to Terabox.")
+        self._bdstoken = token
+        query = {k: str(v) for k, v in (params or {}).items()}
+        query.setdefault("bdstoken", token)
+        query.setdefault("app_id", "250528")
+        query.setdefault("channel", "dubox")
+        query.setdefault("clienttype", "0")
+        query.setdefault("web", "1")
+        url = BASE_URL + endpoint
+        try:
+            referer = page.url
+        except Exception:
+            referer = MAIN_URL
+        headers = {
+            "X-Requested-With": "XMLHttpRequest",
+            "Referer": referer if referer.startswith("http") else MAIN_URL,
+            "Accept": "application/json, text/plain, */*",
+        }
+        try:
+            if method.upper() == "GET":
+                resp = self._ctx.request.get(url, params=query, headers=headers, timeout=timeout)
+            else:
+                resp = self._ctx.request.post(url, params=query, form={k: str(v) for k, v in (form or {}).items()}, headers=headers, timeout=timeout)
+            status = resp.status
+            text = resp.text()
+        except Exception as exc:
+            # Browser may have been closed while idle; drop the context so the next call relaunches it.
+            self.close()
+            raise TeraboxError(f"Network error while talking to Terabox. Please try again. ({exc})") from exc
+        if status in (401, 403):
+            raise AuthExpired("Your Terabox session has expired. Please reconnect your account.")
+        try:
+            data = json.loads(text)
+        except Exception:
+            lower = text[:4000].lower()
+            if "/login" in lower or "<html" in lower:
+                raise AuthExpired("Your Terabox session has expired. Please reconnect your account.")
+            raise TeraboxError(f"Unexpected response from Terabox (HTTP {status}).")
+        if not isinstance(data, dict):
+            raise TeraboxError("Unexpected response from Terabox.")
+        return data
+
+    # ------------------------------------------------------------------ operations
+    def list_dir(self, remote_path: str, page_limit: int = 100) -> list[RemoteEntry]:
+        entries: list[RemoteEntry] = []
+        page_no = 1
+        while page_no <= 500:
+            data = self._api(
+                "/api/list",
+                params={
+                    "order": "time",
+                    "desc": "1",
+                    "dir": remote_path,
+                    "num": str(page_limit),
+                    "page": str(page_no),
+                    "showempty": "0",
+                },
+            )
+            code = _errno(data)
+            if code == -6:
+                raise AuthExpired(ERRNO_TEXT[-6], code)
+            if code != 0:
+                msg = _message(data) or f"Folder not found ({remote_path})"
+                raise RemoteNotFound(msg, code)
+            batch = data.get("list")
+            if not isinstance(batch, list):
+                batch = []
+            for item in batch:
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("server_filename") or item.get("filename") or ""
+                if not name:
+                    continue
+                is_dir = bool(item.get("isdir")) or _to_int(item.get("isdir")) == 1
+                path = item.get("path") or (remote_path.rstrip("/") + "/" + name)
+                entries.append(
+                    RemoteEntry(
+                        name=str(name),
+                        path=str(path),
+                        is_dir=is_dir,
+                        size=_to_int(item.get("size")),
+                        mtime=_to_int(item.get("server_mtime")),
+                        fs_id=_to_int(item.get("fs_id")),
+                    )
+                )
+            if len(batch) < page_limit:
+                break
+            page_no += 1
+        return entries
+
+    def mkdir(self, remote_path: str) -> None:
+        data = self._api(
+            "/api/create",
+            method="POST",
+            params={"a": "commit"},
+            form={"path": remote_path, "isdir": "1", "block_list": "[]"},
+        )
+        code = _errno(data)
+        if code == 0:
+            return
+        if code == -6:
+            raise AuthExpired(ERRNO_TEXT[-6], code)
+        msg = _message(data) or ERRNO_TEXT.get(code) or f"Could not create folder {remote_path}"
+        if code == -8 or "exist" in msg.lower():
+            return
+        raise TeraboxApiError(msg, code)
+
+    def _wait_task(self, taskid: str, filelist: list[str], timeout_s: float = 180.0) -> None:
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            data = self._api(
+                "/share/taskquery",
+                method="POST",
+                params={"taskid": taskid},
+                form={"fileList": json.dumps(filelist, ensure_ascii=False)},
+            )
+            code = _errno(data)
+            if code == 0:
+                status = str(data.get("status") or "success").lower()
+                if status == "success":
+                    return
+                if status in ("pending", "running", ""):
+                    time.sleep(1.0)
+                    continue
+                raise TeraboxApiError(_message(data) or f"Terabox could not finish the task ({status}).")
+            raise TeraboxApiError(_message(data) or f"Terabox task failed (error {code}).", code)
+        raise TeraboxError("Timed out waiting for Terabox to finish the delete task.")
+
+    def delete_paths(self, remote_paths: list[str]) -> None:
+        """Delete remote files/folders (Terabox moves them to its recycle bin)."""
+        paths = [p for p in remote_paths if p]
+        if not paths:
+            return
+        for batch in _chunks(paths, 50):
+            data = self._api(
+                "/api/filemanager",
+                method="POST",
+                params={"opera": "delete", "async": "2", "onnest": "fail"},
+                form={"filelist": json.dumps(batch, ensure_ascii=False)},
+            )
+            code = _errno(data)
+            if code == 0:
+                taskid = data.get("taskid")
+                if taskid:
+                    self._wait_task(str(taskid), batch)
+                continue
+            if code == -9:
+                continue
+            _raise_for_errno(data, "Could not delete from Terabox")
+
+    # ------------------------------------------------------------------ upload
+    def open_remote_dir(self, remote_dir: str):
+        self._ensure_ready()
+        page = self._page
+        encoded = urllib.parse.quote(remote_dir if remote_dir.startswith("/") else "/" + remote_dir, safe="/")
+        url = f"{BASE_URL}/main?category=all&path={encoded}"
+        try:
+            page.goto(url, wait_until="domcontentloaded", timeout=60000)
+        except Exception as exc:
+            if page.is_closed():
+                raise TeraboxError("The Terabox browser window was closed.") from exc
+        self._wait_for_app(page)
+        for selector in ('input[name="html5uploader"]:not([webkitdirectory])', 'input[name="html5uploader"]'):
+            try:
+                page.wait_for_selector(selector, state="attached", timeout=20000)
+                break
+            except Exception:
+                continue
+        try:
+            page.wait_for_timeout(600)
+        except Exception:
+            pass
+        return page
+
+    def _find_upload_input(self, page):
+        for selector in FILE_INPUT_SELECTORS:
+            try:
+                loc = page.locator(selector)
+                if loc.count() > 0:
+                    return loc.first
+            except Exception:
+                continue
+        return None
+
+    def upload_file(
+        self,
+        local_path: Path | str,
+        remote_dir: str,
+        progress_cb: Optional[Callable[[float], None]] = None,
+    ) -> RemoteEntry:
+        """Upload one file into ``remote_dir`` using Terabox's own web uploader."""
+        local_path = Path(local_path)
+        name = local_path.name
+        size = local_path.stat().st_size
+        self._abort.clear()
+        page = self.open_remote_dir(remote_dir)
+        errors: list[tuple[float, int, str]] = []
+
+        def on_response(resp):
+            try:
+                if resp.request.method != "POST":
+                    return
+                url = resp.url
+                is_create = "/api/create" in url and "isdir=1" not in url
+                is_pre = "/api/precreate" in url
+                if not (is_create or is_pre):
+                    return
+                if resp.status != 200:
+                    return
+                try:
+                    body = resp.json()
+                except Exception:
+                    return
+                if not isinstance(body, dict):
+                    return
+                code = _errno(body)
+                if code != 0:
+                    errors.append((time.time(), code, _message(body, "Terabox rejected the upload.")))
+            except Exception:
+                pass
+
+        page.on("response", on_response)
+        try:
+            upload_input = self._find_upload_input(page)
+            if upload_input is None:
+                raise TeraboxError("Could not find the Terabox upload control. Please update the app or try again.")
+            upload_input.set_input_files(str(local_path), timeout=30000)
+
+            started = time.time()
+            timeout_s = min(max(150.0, 90.0 + size / (40 * 1024)), 6 * 3600.0)
+            deadline = started + timeout_s
+            last_list = 0.0
+            while time.time() < deadline:
+                if self._abort.is_set():
+                    raise TeraboxError("Sync was interrupted.")
+                try:
+                    page.wait_for_timeout(1000)
+                except Exception:
+                    time.sleep(1.0)
+                if self._abort.is_set():
+                    raise TeraboxError("Sync was interrupted.")
+                if page.is_closed():
+                    raise TeraboxError("The Terabox browser page was closed during the upload.")
+                now = time.time()
+                if progress_cb:
+                    elapsed = now - started
+                    # Soft, asymptotic progress while the browser uploads; final jump on confirmation.
+                    frac = min(0.95, 1.0 - 2.5 ** (-elapsed / max(20.0, min(600.0, 20.0 + size / (2 * 1024 * 1024)))))
+                    try:
+                        progress_cb(frac)
+                    except Exception:
+                        pass
+                if errors and now - errors[0][0] > 4.0:
+                    _, code, msg = errors[-1]
+                    if code == -6:
+                        raise AuthExpired(ERRNO_TEXT[-6], code)
+                    raise TeraboxApiError(msg, code)
+                if now - last_list >= 1.2:
+                    last_list = now
+                    try:
+                        entries = self.list_dir(remote_dir)
+                    except RemoteNotFound:
+                        entries = []
+                    for entry in entries:
+                        if entry.is_dir or entry.name != name:
+                            continue
+                        if size == 0 or entry.size == size:
+                            if progress_cb:
+                                try:
+                                    progress_cb(1.0)
+                                except Exception:
+                                    pass
+                            return entry
+            if errors:
+                _, code, msg = errors[-1]
+                if code == -6:
+                    raise AuthExpired(ERRNO_TEXT[-6], code)
+                raise TeraboxApiError(msg, code)
+            raise TeraboxError(f"Timed out waiting for '{name}' to finish uploading.")
+        finally:
+            try:
+                page.remove_listener("response", on_response)
+            except Exception:
+                pass

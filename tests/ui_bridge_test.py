@@ -1,0 +1,340 @@
+"""Drive the real UI (no demo mode) against a mocked pywebview bridge in headless Chrome.
+
+Run:  python tests/ui_bridge_test.py
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from playwright.sync_api import sync_playwright  # noqa: E402
+
+INDEX = (ROOT / "terabox_sync" / "web" / "index.html").as_uri()
+
+
+def make_state(**over):
+    state = {
+        "revision": 1,
+        "version": "1.0.0",
+        "config": {
+            "local_root": "", "remote_base": "/TeraboxSync", "mirror_deletes": True,
+            "minimize_to_tray": True, "start_with_windows": False, "visible_browser": False, "auto_sync": True,
+            "pace_preset": "balanced", "upload_gap_min": 2.0, "upload_gap_max": 6.0, "op_delay_min": 0.6, "op_delay_max": 1.8,
+            "batch_size": 8, "batch_break_min": 45.0, "batch_break_max": 120.0, "startup_delay": 20.0,
+            "watch_debounce_seconds": 1.6, "retry_base_seconds": 20.0, "retry_max_seconds": 300.0, "login_wait_minutes": 30,
+        },
+        "setup": {"has_folder": False, "folder_missing": False, "local_root": "", "local_name": "", "remote_root": "", "remote_base": "/TeraboxSync"},
+        "connection": {"connected": False, "login_active": False, "has_saved_session": False, "visible_browser": False},
+        "sync": {"paused": False, "busy": False, "phase": "idle", "current": ""},
+        "progress": {"phase": "idle", "current": "", "file_index": 0, "file_total": 0, "file_progress": 0.0, "done": 0, "total": 0,
+                     "uploaded": 0, "deleted": 0, "skipped": 0, "failed": 0, "created_dirs": 0, "bytes_uploaded": 0, "bytes_total": 0, "trigger": ""},
+        "stats": {"files": 0, "bytes": 0, "dirs": 0, "last_sync_at": None, "last_result": "idle", "last_error": ""},
+        "logs": [],
+    }
+    for key, value in over.items():
+        if isinstance(value, dict) and isinstance(state.get(key), dict):
+            state[key] = {**state[key], **value}
+        else:
+            state[key] = value
+    return state
+
+
+def with_folder(**over):
+    root = "C:\\Users\\Alex\\Documents\\Projects"
+    base = make_state(
+        revision=2,
+        config={"local_root": root},
+        setup={"has_folder": True, "local_root": root, "local_name": "Projects", "remote_root": "/TeraboxSync/Projects"},
+    )
+    for key, value in over.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            base[key] = {**base[key], **value}
+        else:
+            base[key] = value
+    return base
+
+
+def main() -> int:
+    s0 = make_state()
+    init_js = """
+    window.__calls = [];
+    window.__api_responses = %s;
+    window.pywebview = {
+      api: new Proxy({}, {
+        get(target, name) {
+          if (name === 'then' || typeof name !== 'string') return undefined;
+          return (...args) => {
+            window.__calls.push([name, ...args]);
+            const r = window.__api_responses[name];
+            if (typeof r === 'function') return Promise.resolve(r(...args));
+            return Promise.resolve(r === undefined ? { ok: true } : r);
+          };
+        }
+      })
+    };
+    """ % json.dumps({"ui_ready": s0, "get_state": s0, "choose_folder": {"ok": True, "path": "C:\\\\Users\\\\Alex\\\\Documents\\\\Projects"}}, ensure_ascii=False)
+
+    problems: list[str] = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel="chrome", headless=True)
+        page = browser.new_page(viewport={"width": 1140, "height": 780})
+        page.add_init_script(init_js)
+        console: list[str] = []
+        page.on("console", lambda m: console.append(f"{m.type}: {m.text}") if m.type == "error" else None)
+        page.on("pageerror", lambda e: console.append(f"pageerror: {e}"))
+        page.goto(INDEX, wait_until="load")
+        page.wait_for_function("document.querySelector('#heroTitle').textContent.includes('Mirror a folder')", timeout=5000)
+
+        def calls(name=None):
+            all_calls = page.evaluate("window.__calls")
+            return [c for c in all_calls if name is None or c[0] == name]
+
+        def push(state):
+            page.evaluate("s => window.__tsEvent('state', s)", state)
+            page.wait_for_timeout(120)
+
+        def text(sel):
+            return page.locator(sel).inner_text().strip()
+
+        def expect(cond, msg):
+            if not cond:
+                problems.append(msg)
+
+        # 1. Onboarding -> choose folder
+        expect(text("#heroTitle") == "Mirror a folder to Terabox", f"onboarding title, got {text('#heroTitle')!r}")
+        expect(text("#btnPrimary") == "Choose folder", f"primary label, got {text('#btnPrimary')!r}")
+        expect(not page.locator("#folderInfo").is_visible(), "folder info hidden in onboarding")
+        expect(not page.locator("#statsRow").is_visible(), "stats hidden in onboarding")
+        page.click("#btnPrimary")
+        page.wait_for_timeout(250)
+        expect(len(calls("choose_folder")) == 1, "choose_folder called from hero")
+        expect(page.locator(".toast").count() >= 1, "toast shown after choosing folder")
+
+        # 2. Folder chosen, account not connected
+        s = with_folder(connection={"connected": False, "has_saved_session": False}, logs=[{"id": 1, "ts": 1700000000, "level": "info", "message": "Folder selected."}])
+        page.evaluate("window.__api_responses.get_state = s => s", s)
+        push(s)
+        expect(text("#heroTitle") == "Connect your Terabox account", f"needs_connect title, got {text('#heroTitle')!r}")
+        expect(text("#btnPrimary") == "Connect Terabox", f"connect label, got {text('#btnPrimary')!r}")
+        expect(text("#connPillText") == "Not connected", f"pill, got {text('#connPillText')!r}")
+        expect(text("#localPath") == "C:\\Users\\Alex\\Documents\\Projects", "local path shown")
+        expect(text("#remotePath") == "/TeraboxSync/Projects", "remote path shown")
+        expect(text("#btnConnect").replace("\n", " ") .endswith("Connect Terabox"), f"account button, got {text('#btnConnect')!r}")
+        expect(text("#statsRow .stat-value >> nth=4") == "0", "synced files 0")
+        page.click("#btnConnect")
+        page.wait_for_timeout(150)
+        expect(len(calls("connect_terabox")) == 1, "connect_terabox called")
+
+        # 3. Login in progress -> cancel
+        s = with_folder(revision=3, connection={"connected": False, "login_active": True, "has_saved_session": True})
+        push(s)
+        expect(text("#heroTitle") == "Finish signing in to Terabox", f"login title, got {text('#heroTitle')!r}")
+        expect("indeterminate" in page.get_attribute("#progressTrack", "class"), "indeterminate progress during login")
+        expect(text("#btnPrimary") == "Cancel sign-in", f"cancel label, got {text('#btnPrimary')!r}")
+        page.click("#btnPrimary")
+        page.wait_for_timeout(150)
+        expect(len(calls("cancel_login")) == 1, "cancel_login called from hero")
+        page.click("#btnConnect")
+        page.wait_for_timeout(150)
+        expect(len(calls("cancel_login")) == 2, "cancel_login called from account card while signing in")
+
+        # 4. Syncing (uploading) state
+        s = with_folder(
+            revision=4,
+            connection={"connected": True, "login_active": False, "has_saved_session": True},
+            sync={"paused": False, "busy": True, "phase": "uploading", "current": "design/logo.png"},
+            progress={"phase": "uploading", "current": "design/logo.png", "file_index": 3, "file_total": 7, "file_progress": 0.5,
+                      "done": 4, "total": 7, "uploaded": 3, "deleted": 1, "skipped": 10, "failed": 0, "created_dirs": 1,
+                      "bytes_uploaded": 1048576, "bytes_total": 4194304, "trigger": "manual"},
+            stats={"files": 12, "last_sync_at": None, "last_result": "syncing"},
+            logs=[
+                {"id": 1, "ts": 1700000000, "level": "folder", "message": "Created folder on Terabox: design"},
+                {"id": 2, "ts": 1700000060, "level": "upload", "message": "Uploaded: a.txt"},
+                {"id": 3, "ts": 1700000120, "level": "error", "message": "Could not upload 'x.bin': boom"},
+            ],
+        )
+        push(s)
+        expect(text("#heroTitle") == "Uploading to Terabox…", f"syncing title, got {text('#heroTitle')!r}")
+        sub = text("#heroSub")
+        expect("design/logo.png" in sub and "file 3 of 7" in sub and "64%" in sub, f"syncing subtitle: {sub!r}")
+        expect(text("#progressPct") == "64%", f"progress pct, got {text('#progressPct')!r}")
+        expect("indeterminate" not in page.get_attribute("#progressTrack", "class"), "determinate progress while uploading")
+        width = page.evaluate("document.querySelector('#progressFill').style.width")
+        expect(width == "64%", f"progress fill width {width!r}")
+        expect("1.0 MB of 4.0 MB uploaded" in text("#progressLabel"), f"progress label: {text('#progressLabel')!r}")
+        expect(text("#statUploaded") == "3" and text("#statDeleted") == "1" and text("#statRemaining") == "3" and text("#statFailed") == "0" and text("#statSynced") == "12",
+               f"stat values {text('#statUploaded')},{text('#statDeleted')},{text('#statRemaining')},{text('#statFailed')},{text('#statSynced')}")
+        expect(text("#connPillText") == "Syncing…", f"pill syncing, got {text('#connPillText')!r}")
+        expect(page.locator("#progressArea").is_visible(), "progress area visible")
+        expect(page.locator(".log-item").count() == 3, f"3 log items, got {page.locator('.log-item').count()}")
+        expect("64%" in page.title() and "Uploading" in page.title(), f"document title: {page.title()!r}")
+        expect(page.locator("#btnPrimary").is_disabled(), "primary disabled while syncing")
+        expect("spinner" in page.inner_html("#btnPrimary"), "spinner shown in primary while syncing")
+        expect(text("#btnSecondary") == "Pause", f"secondary label, got {text('#btnSecondary')!r}")
+        page.click("#btnSecondary")
+        page.wait_for_timeout(150)
+        expect(len(calls("pause_sync")) == 1, "pause_sync called")
+
+        # 5. Older revision is ignored
+        push(with_folder(revision=3, connection={"connected": True}, sync={"busy": False, "paused": False}))
+        expect(text("#heroTitle") == "Uploading to Terabox…", "stale revision ignored")
+
+        # 6. Clear logs, then a new log arrives
+        page.click("#btnClearLog")
+        page.wait_for_timeout(100)
+        expect(page.locator(".log-item").count() == 0, "logs cleared")
+        s2 = copy.deepcopy(s)
+        s2["revision"] = 5
+        s2["logs"].append({"id": 4, "ts": 1700000180, "level": "success", "message": "Fresh entry"})
+        push(s2)
+        expect(page.locator(".log-item").count() == 1, f"only new log after clear, got {page.locator('.log-item').count()}")
+        expect("Fresh entry" in text("#activityList"), "fresh log visible")
+
+        # 7. In sync state
+        s = with_folder(
+            revision=6,
+            connection={"connected": True, "has_saved_session": True},
+            sync={"paused": False, "busy": False},
+            stats={"files": 12, "last_sync_at": 1700000600, "last_result": "ok", "last_error": ""},
+            logs=s2["logs"],
+        )
+        push(s)
+        expect(text("#heroTitle") == "Everything is in sync", f"in-sync title, got {text('#heroTitle')!r}")
+        expect(text("#connPillText") == "Connected", f"pill connected, got {text('#connPillText')!r}")
+        expect(not page.locator("#progressArea").is_visible(), "progress hidden in sync")
+        expect("Last synced" in text("#heroLast"), f"last synced line: {text('#heroLast')!r}")
+        expect(page.title() == "In sync · Terabox Sync", f"title in sync: {page.title()!r}")
+        page.click("#btnPrimary")
+        page.wait_for_timeout(150)
+        expect(len(calls("sync_now")) == 1, "sync_now called")
+
+        # 8. Paused state
+        s = with_folder(revision=7, connection={"connected": True, "has_saved_session": True}, sync={"paused": True, "busy": False},
+                        stats={"files": 12, "last_sync_at": 1700000600, "last_result": "ok"}, logs=s2["logs"])
+        push(s)
+        expect(text("#heroTitle") == "Sync is paused", f"paused title, got {text('#heroTitle')!r}")
+        expect(text("#btnPrimary") == "Resume sync" and text("#btnSecondary") == "Sync now", "paused buttons")
+        expect(text("#connPillText") == "Paused", f"pill paused, got {text('#connPillText')!r}")
+        page.click("#btnPrimary")
+        page.wait_for_timeout(150)
+        expect(len(calls("resume_sync")) == 1, "resume_sync called")
+
+        # 9. Attention (partial) state
+        s = with_folder(revision=8, connection={"connected": True, "has_saved_session": True}, sync={"paused": False, "busy": False},
+                        stats={"files": 12, "last_sync_at": 1700000600, "last_result": "partial", "last_error": "Timed out."}, logs=s2["logs"])
+        push(s)
+        expect(text("#heroTitle") == "Some items couldn’t be synced", f"attention title, got {text('#heroTitle')!r}")
+        expect("Timed out." in text("#heroSub"), "error text shown as subtitle")
+
+        # 10. Reconnect state
+        s = with_folder(revision=9, connection={"connected": False, "login_active": False, "has_saved_session": True},
+                        stats={"files": 12, "last_sync_at": 1700000600, "last_result": "auth"}, logs=s2["logs"])
+        push(s)
+        expect(text("#heroTitle") == "Reconnect your Terabox account", f"reconnect title, got {text('#heroTitle')!r}")
+        expect(text("#btnPrimary") == "Reconnect Terabox", f"reconnect label, got {text('#btnPrimary')!r}")
+
+        # 11. Settings modal
+        s = with_folder(
+            revision=10,
+            connection={"connected": True, "has_saved_session": True},
+            sync={"paused": False, "busy": False},
+            stats={"files": 12, "last_sync_at": 1700000600, "last_result": "ok", "last_error": ""},
+            logs=s2["logs"],
+            config={"start_with_windows": True, "mirror_deletes": True},
+        )
+        page.evaluate("window.__api_responses.save_settings = v => ({ok: true, settings: v, changed_remote: true, autostart_failed: false})")
+        push(s)
+        page.click("#btnSettings")
+        page.wait_for_timeout(300)
+        expect(page.locator("#settingsModal").is_visible(), "settings modal visible")
+        expect(page.input_value("#setRemoteBase") == "TeraboxSync", f"remote base field: {page.input_value('#setRemoteBase')!r}")
+        expect(page.is_checked("#setMirrorDeletes") and page.is_checked("#setTray") and page.is_checked("#setAutostart") and not page.is_checked("#setVisible"), "toggle states")
+        expect(text("#remotePreview") == "/TeraboxSync/Projects", f"preview: {text('#remotePreview')!r}")
+        page.fill("#setRemoteBase", "Backups/My PC/")
+        expect(text("#remotePreview") == "/Backups/My PC/Projects", f"preview after edit: {text('#remotePreview')!r}")
+
+        # Human-like pace controls: preset fills the numbers, typing switches to Custom, summary updates.
+        expect(page.is_checked("#setPaceBalanced"), "balanced preset selected by default")
+        expect(page.input_value("#setUploadGapMin") == "2" and page.input_value("#setBatchSize") == "8", "balanced values loaded")
+        expect("one file at a time" in text("#paceSummary") and "2s–6s" in text("#paceSummary") and "every 8 files" in text("#paceSummary"), f"pace summary: {text('#paceSummary')!r}")
+        expect(page.input_value("#setLoginWait") == "30" and page.input_value("#setWatchDebounce") == "1.6", "extra numeric settings loaded")
+        page.click("label:has(#setPaceGentle)")
+        page.wait_for_timeout(100)
+        expect(page.is_checked("#setPaceGentle"), "gentle preset selected")
+        expect(page.input_value("#setUploadGapMin") == "6" and page.input_value("#setUploadGapMax") == "15" and page.input_value("#setBatchSize") == "5"
+               and page.input_value("#setUploadGapMax") != "" and page.input_value("#setStartupDelay") == "45", "gentle preset fills pace fields")
+        expect("6s–15s" in text("#paceSummary") and "every 5 files" in text("#paceSummary"), f"gentle summary: {text('#paceSummary')!r}")
+        page.fill("#setUploadGapMin", "4")
+        page.wait_for_timeout(80)
+        expect(page.is_checked("#setPaceCustom"), "editing a number switches to Custom")
+        expect("4s–15s" in text("#paceSummary"), f"custom summary: {text('#paceSummary')!r}")
+        page.click("label:has(#setPaceBrisk)")
+        page.wait_for_timeout(80)
+        expect(page.input_value("#setUploadGapMin") == "0.3" and page.input_value("#setBatchSize") == "20", "brisk preset fills pace fields")
+        page.click("label:has(#setPaceCustom)")
+        expect(page.input_value("#setUploadGapMin") == "0.3", "custom keeps the current numbers")
+        page.fill("#setUploadGapMin", "4")
+
+        page.click("label:has(#setMirrorDeletes)")
+        page.click("#btnSaveSettings")
+        page.wait_for_timeout(300)
+        saved = calls("save_settings")
+        expect(len(saved) == 1, "save_settings called")
+        if saved:
+            values = saved[0][1]
+            expect(values.get("remote_base") == "/Backups/My PC" and values.get("mirror_deletes") is False and values.get("minimize_to_tray") is True
+                   and values.get("start_with_windows") is True and values.get("visible_browser") is False, f"save payload: {values}")
+            expect(values.get("pace_preset") == "custom" and values.get("upload_gap_min") == 4 and values.get("upload_gap_max") == 1.2
+                   and values.get("batch_size") == 20 and values.get("startup_delay") == 5 and values.get("login_wait_minutes") == 30
+                   and values.get("watch_debounce_seconds") == 1.6 and values.get("retry_base_seconds") == 20 and values.get("retry_max_seconds") == 300,
+                   f"pace payload: {values}")
+        expect(not page.locator("#settingsModal").is_visible(), "settings modal closed after save")
+        expect("Destination changed" in text("#toastStack"), f"destination toast: {text('#toastStack')!r}")
+
+        # 12. Escape closes modal, toast event from Python
+        page.click("#btnSettings")
+        page.wait_for_timeout(200)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(150)
+        expect(not page.locator("#settingsModal").is_visible(), "Escape closes settings")
+        page.evaluate("window.__tsEvent('toast', {kind: 'success', message: 'Connected to Terabox'})")
+        page.wait_for_timeout(150)
+        expect("Connected to Terabox" in text("#toastStack"), "toast event displayed")
+
+        # 13. Folder missing state
+        s = with_folder(revision=11, setup={"has_folder": False, "folder_missing": True, "local_root": "E:\\Gone", "local_name": "Gone", "remote_root": "/TeraboxSync/Gone"},
+                        connection={"connected": True, "has_saved_session": True}, logs=s2["logs"])
+        push(s)
+        expect(text("#heroTitle") == "We can’t find your sync folder", f"folder missing title: {text('#heroTitle')!r}")
+        expect("E:\\\\Gone" in text("#heroSub") or "E:\\Gone" in text("#heroSub"), f"missing path in subtitle: {text('#heroSub')!r}")
+
+        # 14. External link buttons
+        for sel, api_name in (("#btnOpenLocal", "open_local_folder"), ("#btnOpenRemote", "open_remote_folder"), ("#btnLogs", "open_logs_folder")):
+            page.evaluate("s => window.__tsEvent('state', s)", s)
+            page.wait_for_timeout(80)
+            if page.locator(sel).is_visible():
+                page.click(sel)
+                page.wait_for_timeout(120)
+        expect(len(calls("open_logs_folder")) == 1, "open_logs_folder called")
+
+        for c in console:
+            problems.append("console: " + c)
+        browser.close()
+
+    if problems:
+        print("UI BRIDGE TEST FAILURES:")
+        for pr in problems:
+            print(" -", pr)
+        return 1
+    print("PASS  ui_bridge_test")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

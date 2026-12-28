@@ -35,6 +35,9 @@
   let logClearSeq = 0;
   let lastFocusBeforeModal = null;
   let lastMode = null;     // previous view mode (drives one-off celebration)
+  let settingsKeyPending = false;  // session key submitted from Settings, waiting for engine state
+  let settingsKeyStartRev = 0;
+  let settingsKeyFailed = false;
 
   // ------------------------------------------------------------------ helpers
   const esc = (value) => String(value == null ? '' : value)
@@ -552,6 +555,7 @@
     renderHero(S, v);
     renderFolder(S);
     renderAccount(S);
+    renderSettingsSessionState();
     renderLogs(S);
     $('footerLeft').textContent = `Terabox Sync v${S.version || '1.0.0'}`;
 
@@ -968,6 +972,94 @@
     }
   }
 
+  // ------------------------------------------------------------------ manual session key (Settings)
+  function setSettingsSessionError(message) {
+    const el = $('setSessionKeyError');
+    const input = $('setSessionKey');
+    if (!el || !input) return;
+    el.textContent = message || '';
+    el.hidden = !message;
+    input.classList.toggle('invalid', !!message);
+  }
+
+  function renderSettingsSessionState() {
+    const status = $('settingsSessionStatus');
+    const btn = $('btnSettingsSessionConnect');
+    const input = $('setSessionKey');
+    if (!status || !btn || !input) return;
+    const conn = (S && S.connection) || {};
+    const rev = (S && S.revision) || 0;
+    const checkingByState = !!(conn.login_active && conn.login_method === 'key');
+    if (checkingByState) {
+      settingsKeyPending = true;
+      settingsKeyFailed = false;
+    } else if (settingsKeyPending && rev > settingsKeyStartRev) {
+      // The engine settled the import (connected or rejected); the new state is authoritative.
+      settingsKeyPending = false;
+      settingsKeyFailed = !conn.connected && !conn.login_active;
+    }
+    if (!settingsKeyPending && conn.connected) settingsKeyFailed = false;
+
+    const busy = checkingByState || settingsKeyPending;
+    status.classList.toggle('checking', busy);
+    status.classList.toggle('ok', !busy && !!conn.connected);
+    status.classList.toggle('bad', !busy && settingsKeyFailed);
+    input.disabled = busy;
+    if (busy) {
+      status.hidden = false;
+      status.textContent = 'Checking your session key with Terabox…';
+      btn.disabled = true;
+      btn.textContent = 'Checking…';
+    } else {
+      btn.disabled = false;
+      btn.textContent = 'Connect with key';
+      if (conn.connected) {
+        status.hidden = false;
+        status.textContent = 'Connected — pasting a new key replaces the current session.';
+      } else if (settingsKeyFailed) {
+        status.hidden = false;
+        status.textContent = 'That key wasn’t accepted. Copy a fresh ndus cookie and try again.';
+      } else {
+        status.hidden = true;
+        status.textContent = '';
+      }
+    }
+  }
+
+  async function submitSettingsSessionKey() {
+    const input = $('setSessionKey');
+    const raw = String(input.value || '').trim();
+    if (!raw) {
+      setSettingsSessionError('Paste your Terabox session key first.');
+      try { input.focus(); } catch (e) {}
+      return;
+    }
+    const btn = $('btnSettingsSessionConnect');
+    if (btn.disabled) return;
+    setSettingsSessionError('');
+    settingsKeyPending = true;
+    settingsKeyStartRev = (S && S.revision) || 0;
+    settingsKeyFailed = false;
+    btn.disabled = true;
+    btn.textContent = 'Connecting…';
+    try {
+      const res = await callApi('import_session', raw);
+      if (!res || !res.ok) {
+        settingsKeyPending = false;
+        setSettingsSessionError((res && res.error) || 'That session key could not be used.');
+        return;
+      }
+      input.value = '';
+      showToast('Checking your session key with Terabox…', 'info');
+      await refreshState();
+    } catch (err) {
+      settingsKeyPending = false;
+      setSettingsSessionError(errText(err));
+    } finally {
+      renderSettingsSessionState();
+    }
+  }
+
   // ------------------------------------------------------------------ settings modal
   // Mirrors PACE_PRESETS in terabox_sync/config.py.
   const PACE_PRESETS = {
@@ -1088,6 +1180,12 @@
     const outBtn = $('btnSignOut2');
     resetArmed(outBtn);
     outBtn.hidden = !(S.connection.connected || S.connection.has_saved_session);
+    // Manual session key: never keep a previously pasted key around.
+    $('setSessionKey').value = '';
+    setSettingsSessionError('');
+    settingsKeyPending = false;
+    settingsKeyFailed = false;
+    renderSettingsSessionState();
     lastFocusBeforeModal = document.activeElement;
     $('settingsModal').hidden = false;
     setTimeout(() => { try { $('setRemoteBase').focus(); $('setRemoteBase').select(); } catch (e) {} }, 70);
@@ -1098,6 +1196,11 @@
     if (modal.hidden) return;
     modal.hidden = true;
     resetArmed($('btnSignOut2'));
+    $('setSessionKey').value = '';
+    setSettingsSessionError('');
+    settingsKeyPending = false;
+    settingsKeyFailed = false;
+    renderSettingsSessionState();
     if (lastFocusBeforeModal && typeof lastFocusBeforeModal.focus === 'function') {
       try { lastFocusBeforeModal.focus(); } catch (e) {}
     }
@@ -1222,6 +1325,17 @@
 
     // Session key (last-resort sign-in)
     $('btnSessionKey').addEventListener('click', openSessionModal);
+
+    // Manual session key inside Settings
+    $('btnSettingsSessionConnect').addEventListener('click', submitSettingsSessionKey);
+    $('setSessionKey').addEventListener('input', () => {
+      setSettingsSessionError('');
+      if (settingsKeyFailed) { settingsKeyFailed = false; renderSettingsSessionState(); }
+    });
+    $('setSessionKey').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submitSettingsSessionKey(); }
+    });
+
     $('btnCloseSession').addEventListener('click', closeSessionModal);
     $('btnSessionCancel').addEventListener('click', closeSessionModal);
     $('btnSessionConnect').addEventListener('click', submitSessionKey);

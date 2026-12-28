@@ -327,6 +327,29 @@
             </div>
           </div>
         </div>
+
+        <div class="group-label">Manual session key</div>
+        <div class="setting-group session-settings">
+          <div class="session-intro">
+            <div class="setting-title">Connect with a session key</div>
+            <div class="setting-sub">A last-resort sign-in for when the Chrome window can’t finish Google, email or phone sign-in. Paste a key from a browser where terabox.com is already signed in — the app checks it with Terabox and starts syncing right away.</div>
+          </div>
+          <div class="session-steps" id="settingsSessionGuide">
+            <div class="session-step"><span class="step-badge">1</span><div>Open <b>terabox.com</b> in your everyday browser (Chrome, Edge or Firefox) and sign in as usual.</div></div>
+            <div class="session-step"><span class="step-badge">2</span><div>Press <kbd>F12</kbd>, open <b>Application</b> → <b>Cookies</b> → <code>https://www.terabox.com</code>. In Firefox use <b>Storage</b> → <b>Cookies</b>.</div></div>
+            <div class="session-step"><span class="step-badge">3</span><div>Copy the value of the cookie named <code>ndus</code> and paste it below. A full <code>Cookie</code> header or a JSON cookie export works too.</div></div>
+          </div>
+          <div class="session-field">
+            <label class="field-label" for="setSessionKey">Session key</label>
+            <textarea id="setSessionKey" class="session-input" rows="2" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="ndus=…  or just the cookie value"></textarea>
+            <div class="field-help">Stored only in this PC’s private browser profile and sent only to Terabox. Treat it like a password: anyone who has it can open your Terabox account. To revoke it, sign out of Terabox in your browser or use <b>Sign out of Terabox</b> below.</div>
+            <div class="session-error" id="setSessionKeyError" role="alert" hidden></div>
+          </div>
+          <div class="session-actions">
+            <div class="session-status" id="settingsSessionStatus" aria-live="polite" hidden></div>
+            <button class="btn btn-secondary btn-small" id="btnSettingsSessionConnect" type="button">Connect with key</button>
+          </div>
+        </div>
       </div>
       <div class="modal-foot">
         <button class="btn btn-text danger-text" id="btnSignOut2">Sign out of Terabox</button>

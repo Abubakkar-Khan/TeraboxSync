@@ -36,10 +36,11 @@ dashboard (PHI design language: ink, warm paper, one signal red).
   scripts half-loaded with the page stuck on a loading spinner.
 - **Last-resort session key** – if the sign-in window still can't complete
   (blocked popup, Google refusing the browser, etc.), click **Use a session
-  key**, paste the `ndus` cookie value from a browser where terabox.com is
-  already signed in, and the app adopts that session. The key is verified with
-  Terabox before it is accepted and is stored only in the app's private browser
-  profile.
+  key** (or use the field with its step-by-step guide in **Settings → Manual
+  session key**), paste the `ndus` cookie value from a browser where
+  terabox.com is already signed in, and the app adopts that session. The key
+  is verified with Terabox before it is accepted and is stored only in the
+  app's private browser profile.
 - **Human-like pace** – files are uploaded strictly one at a time with random
   waits in between, plus small pauses before folders/deletes and a longer
   breather after each batch. Three presets (Gentle, Balanced, Brisk) or custom
@@ -72,9 +73,12 @@ manual fallback:
 2. Press **F12** → **Application** → **Cookies** → `https://www.terabox.com`
    (Chrome) or **Storage** → **Cookies** (Firefox/Edge).
 3. Copy the value of the cookie named **`ndus`**.
-4. In Terabox Sync click **Use a session key**, paste the value (or the whole
-   `Cookie` header / a JSON cookie export) and press **Connect with key**.
-   The app checks it with Terabox and starts syncing right away.
+4. In Terabox Sync click **Use a session key** on the account card — or open
+   **Settings → Manual session key**, where the same steps and the field are
+   built in. Paste the value (or the whole `Cookie` header / a JSON cookie
+   export) and press **Connect with key**. The app checks it with Terabox and
+   starts syncing right away. The Settings dialog stays open and shows a live
+   status line (*Checking…*, *Connected*, or why a key was rejected).
 
 Treat the `ndus` value like a password: anyone who has it can open your Terabox
 account. To revoke it, sign out of Terabox in that browser or use **Sign out**

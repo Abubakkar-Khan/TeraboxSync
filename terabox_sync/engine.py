@@ -184,6 +184,18 @@ class UploadTask:
     content_hash: Optional[str] = None
 
 
+class _CommandQueue(queue.Queue):
+    """Command queue that wakes the idle engine on every put."""
+
+    def __init__(self, wake: threading.Event):
+        super().__init__()
+        self._wake = wake
+
+    def put(self, item, *args, **kwargs) -> None:
+        super().put(item, *args, **kwargs)
+        self._wake.set()
+
+
 @dataclass
 class DeleteTask:
     remote_path: str
@@ -274,8 +286,9 @@ class SyncEngine:
         self.backend = backend
         self._emit_raw = emit
         self._lock = threading.RLock()
-        self._cmd_q: "queue.Queue[tuple]" = queue.Queue()
         self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._cmd_q: "queue.Queue[tuple]" = _CommandQueue(self._wake)
         self._thread: Optional[threading.Thread] = None
 
         # status (guarded by _lock)
@@ -347,23 +360,29 @@ class SyncEngine:
         self.log("info", "Terabox Sync is ready.")
         self._queue(("autoconnect",))
         while not self._stop.is_set():
-            try:
-                cmd = self._cmd_q.get(timeout=0.12)
-            except queue.Empty:
-                cmd = None
-            if cmd is not None:
+            while True:
+                try:
+                    cmd = self._cmd_q.get_nowait()
+                except queue.Empty:
+                    break
                 try:
                     self._handle_command(cmd)
                 except Exception as exc:  # never let the worker die
                     logger.exception("Command failed: %r", cmd)
                     self.log("error", f"Unexpected error: {exc}")
+                if self._stop.is_set():
+                    break
             if self._stop.is_set():
                 break
             try:
-                self._tick()
+                next_at = self._tick()
             except Exception:
                 logger.exception("Tick failed")
+                next_at = None
             self._flush_emit()
+            # Sleep until a command, a filesystem event, or the next scheduled tick.
+            self._wake.wait(timeout=None if next_at is None else max(0.0, next_at - time.monotonic()))
+            self._wake.clear()
         self._teardown()
 
     def _teardown(self) -> None:
@@ -484,6 +503,7 @@ class SyncEngine:
             if self._dirty_since == 0.0:
                 self._dirty_since = now
             self._last_event = now
+        self._wake.set()
 
     def _mark_dirty(self) -> None:
         self.notify_fs_change()
@@ -501,18 +521,23 @@ class SyncEngine:
             cap = RETRY_MAX_SECONDS
         return max(self._retry_base(), cap)
 
-    def _tick(self) -> None:
+    def _tick(self) -> Optional[float]:
+        """Process due work and return the next deadline (or None when idle)."""
         now = time.monotonic()
         with self._lock:
             dirty = self._dirty
             dirty_since = self._dirty_since
             last_event = self._last_event
+        next_at: Optional[float] = None
         # First sync after launch waits for the configured startup delay so the app
         # does not start hammering Terabox the instant Windows signs in.
-        if self._startup_at and now >= self._startup_at:
-            if self._has_root() and self.connected and not self.paused and not self.login_active and not self._stop.is_set():
-                self._startup_at = 0.0
-                self._queue(("run_pass", True, "startup"))
+        if self._startup_at:
+            if now >= self._startup_at:
+                if self._has_root() and self.connected and not self.paused and not self.login_active and not self._stop.is_set():
+                    self._startup_at = 0.0
+                    self._queue(("run_pass", True, "startup"))
+            else:
+                next_at = self._startup_at
         if (
             dirty
             and self._has_root()
@@ -526,21 +551,24 @@ class SyncEngine:
             except (TypeError, ValueError):
                 debounce = DEBOUNCE_SECONDS
             quiet = now - last_event
-            if quiet >= debounce or (now - dirty_since) >= max(MAX_DEBOUNCE_SECONDS, debounce * 3.0):
+            cap = max(MAX_DEBOUNCE_SECONDS, debounce * 3.0)
+            if quiet >= debounce or (now - dirty_since) >= cap:
                 with self._lock:
                     self._dirty = False
                     self._dirty_since = 0.0
                 self._queue(("run_pass", False, "watch"))
-        if (
-            self._retry_at
-            and now >= self._retry_at
-            and self._has_root()
-            and self.connected
-            and not self.paused
-            and not self.login_active
-        ):
-            self._retry_at = 0.0
-            self._queue(("run_pass", False, "retry"))
+            else:
+                for at in (last_event + debounce, dirty_since + cap):
+                    if next_at is None or at < next_at:
+                        next_at = at
+        if self._retry_at:
+            if now >= self._retry_at:
+                if self._has_root() and self.connected and not self.paused and not self.login_active:
+                    self._retry_at = 0.0
+                    self._queue(("run_pass", False, "retry"))
+            elif next_at is None or self._retry_at < next_at:
+                next_at = self._retry_at
+        return next_at
 
     # ------------------------------------------------------------------ connection
     def _auto_connect(self, initial: bool = False) -> bool:
@@ -806,7 +834,7 @@ class SyncEngine:
     def _emit_state(self, force: bool = False) -> None:
         now = time.time()
         with self._lock:
-            if not force and now - self._last_emit < 0.12:
+            if not force and now - self._last_emit < 0.2:
                 self._emit_pending = True
                 return
             self._last_emit = now
@@ -910,6 +938,13 @@ class SyncEngine:
                 self.progress["phase"] = "idle"
                 self.progress["current"] = ""
                 self._pass_seq += 1
+            # Headless Chrome holds hundreds of MB while alive; release it when idle.
+            # The signed-in profile stays on disk and is reopened on the next pass.
+            if not self.login_active:
+                try:
+                    self.backend.release_browser()
+                except Exception:
+                    pass
             self._emit_state(force=True)
 
     def _pass(self, verify_remote: bool, trigger: str) -> None:

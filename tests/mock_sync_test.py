@@ -76,6 +76,7 @@ class FakeBackend:
         self.visible_browser = False
         self.aborted = False
         self.shutdown_called = False
+        self.browser_releases = 0
 
     # session
     def has_saved_session(self) -> bool:
@@ -115,6 +116,9 @@ class FakeBackend:
 
     def shutdown(self) -> None:
         self.shutdown_called = True
+
+    def release_browser(self) -> None:
+        self.browser_releases += 1
 
     # remote ops
     def list_dir(self, remote_path: str):
@@ -771,6 +775,22 @@ def test_scan_ignores_and_helpers(tmp: Path):
     files, dirs = scan_local(str(root), settle_seconds=0)
     check(set(files) == {"f.txt", "sub/g.txt"}, f"scan files: {set(files)}")
     check(dirs == {"sub"}, f"scan dirs: {dirs}")
+
+
+@test
+def test_idle_is_event_driven_and_releases_browser(tmp: Path):
+    h = Harness(tmp / "idle")
+    h.write("a.txt", b"a")
+    try:
+        h.start()
+        check(h.backend.browser_releases >= 1, "browser context released when the pass finished")
+        check(h.engine._tick() is None, "no periodic work scheduled while idle")
+        h.write("b.txt", b"b")
+        h.engine.notify_fs_change()
+        check(h.wait(lambda: h.remote.content(f"{h.remote_root}/b.txt") == b"b", 5), "wakeup event starts the sync promptly")
+        check(h.engine._tick() is None and h.backend.browser_releases >= 2, "returns to zero-wakeup idle and releases the browser again")
+    finally:
+        h.stop()
 
 
 # --------------------------------------------------------------------------- runner

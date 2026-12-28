@@ -69,6 +69,10 @@ class TeraboxBackend:
             self.client.visible_browser = visible
             self.client.close()
 
+    def release_browser(self) -> None:
+        """Close the idle browser context; the signed-in profile stays on disk."""
+        self.client.close()
+
     def abort(self) -> None:
         try:
             self.client.abort()

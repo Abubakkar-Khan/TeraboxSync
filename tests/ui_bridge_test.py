@@ -221,6 +221,16 @@ def main() -> int:
         push(with_folder(revision=3, connection={"connected": True}, sync={"busy": False, "paused": False}))
         expect(text("#heroTitle") == "Uploading to Terabox…", "stale revision ignored")
 
+        # 5b. Human-paced rest is shown as an active break, not a stalled app.
+        resting = copy.deepcopy(s)
+        resting["revision"] = 4
+        resting["progress"]["phase"] = "resting"
+        push(resting)
+        expect(text("#heroTitle") == "Taking a short break…", f"resting title, got {text('#heroTitle')!r}")
+        expect("Resting between uploads" in text("#progressLabel"), f"resting progress label: {text('#progressLabel')!r}")
+        expect("spinner" in page.inner_html("#btnPrimary"), "spinner still active during a rest")
+        push(s)
+
         # 6. Clear logs, then a new log arrives
         page.click("#btnClearLog")
         page.wait_for_timeout(100)
@@ -250,6 +260,7 @@ def main() -> int:
         page.click("#btnPrimary")
         page.wait_for_timeout(150)
         expect(len(calls("sync_now")) == 1, "sync_now called")
+        expect(text("#btnPrimary") == "Starting sync…" and "spinner" in page.inner_html("#btnPrimary"), "optimistic click feedback while engine catches up")
 
         # 8. Paused state
         s = with_folder(revision=7, connection={"connected": True, "has_saved_session": True}, sync={"paused": True, "busy": False},

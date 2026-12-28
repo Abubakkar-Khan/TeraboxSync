@@ -31,6 +31,9 @@
   let S = null;            // latest state snapshot from Python
   let started = false;
   let demoMode = null;
+  let pendingAction = null;   // optimistic feedback until the engine's state catches up
+  let pendingRev = 0;
+  let pendingTimer = 0;
   let logSig = '';
   let logClearSeq = 0;
   let lastFocusBeforeModal = null;
@@ -346,7 +349,7 @@
       if (document.hidden) return;
       phase = (phase + 1) % span;
       paint();
-    }, 105);
+    }, 180);
   }
 
   // ------------------------------------------------------------------ view model
@@ -465,6 +468,9 @@
         } else if (phase === 'scanning') {
           v.title = 'Checking your folder…';
           v.sub = 'Comparing local files with your Terabox mirror.';
+        } else if (phase === 'resting') {
+          v.title = 'Taking a short break…';
+          v.sub = 'Pausing between uploads to keep a natural pace. The next file starts automatically.';
         } else {
           v.title = 'Syncing with Terabox…';
           v.sub = 'Finishing up.';
@@ -500,6 +506,17 @@
         v.tone = 'idle';
     }
 
+    // Show the click immediately instead of waiting for the engine's next state push.
+    if (pendingAction && v.primary && !v.primary.spinner) {
+      const labels = {
+        choose: 'Opening folder picker…', connect: 'Opening Chrome…',
+        sync_now: 'Starting sync…', pause: 'Pausing…',
+        resume: 'Resuming…', cancel_login: 'Cancelling…',
+      };
+      const label = labels[pendingAction];
+      if (label) v.primary = btn(label, '', { disabled: true, spinner: true });
+    }
+
     v.last = buildLastLine(st, mode);
     return v;
   }
@@ -532,6 +549,7 @@
       };
     }
     if (phase === 'scanning') return { indeterminate: true, value: 0, label: 'Scanning your folder…', pct: '' };
+    if (phase === 'resting') return { indeterminate: true, value: 0, label: 'Resting between uploads…', pct: '' };
     return { indeterminate: true, value: 0, label: 'Working…', pct: '' };
   }
 
@@ -816,8 +834,19 @@
   }
 
   // ------------------------------------------------------------------ actions
+  function clearPending() {
+    pendingAction = null;
+    clearTimeout(pendingTimer);
+    pendingTimer = 0;
+  }
+
   async function runAction(action) {
     if (!action) return;
+    pendingAction = action;
+    pendingRev = (S && S.revision) || 0;
+    clearTimeout(pendingTimer);
+    pendingTimer = setTimeout(clearPending, 8000);
+    render();
     try {
       switch (action) {
         case 'choose': await chooseFolder(); break;
@@ -829,6 +858,7 @@
         default: break;
       }
     } catch (err) {
+      clearPending();
       showToast(errText(err), 'error');
     }
   }
@@ -838,6 +868,7 @@
       const st = await callApi('get_state');
       if (st && (!S || (st.revision || 0) >= (S.revision || 0))) {
         S = st;
+        if (pendingAction && (st.revision || 0) > pendingRev) clearPending();
         render();
       }
     } catch (err) {
@@ -1254,6 +1285,7 @@
       if (!payload) return;
       if (!S || (payload.revision || 0) >= (S.revision || 0)) {
         S = payload;
+        if (pendingAction && (payload.revision || 0) > pendingRev) clearPending();
         render();
       }
     } else if (type === 'toast') {

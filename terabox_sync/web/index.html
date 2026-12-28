@@ -29,6 +29,10 @@
         <span class="brand-rule" aria-hidden="true"></span>
         <span class="brand-sub">Folder mirror</span>
       </div>
+      <nav class="view-tabs" aria-label="Pages">
+        <button class="view-tab active" id="tabSync" type="button" data-icon="refresh" aria-current="page"><span>Sync</span></button>
+        <button class="view-tab" id="tabFiles" type="button" data-icon="folder"><span>Terabox Files</span></button>
+      </nav>
       <div class="topbar-right">
         <div class="pill" id="connPill"><span class="dot"></span><span id="connPillText">Starting…</span></div>
         <button class="icon-btn" id="btnSettings" title="Settings" aria-label="Settings"></button>
@@ -148,6 +152,50 @@
             <div class="activity" id="activityList" role="log" aria-live="polite"></div>
           </section>
         </div>
+      </section>
+    </main>
+
+    <!-- TERABOX FILES -->
+    <main class="content fm-view" id="filesView" hidden>
+      <section class="fm-layout">
+        <aside class="fm-side">
+          <div class="fm-side-label">Places</div>
+          <button class="fm-place" id="fmPlaceRoot" type="button" data-path="/" data-icon="cloud"><span>All files</span><small>/</small></button>
+          <button class="fm-place" id="fmPlaceBase" type="button" data-path="" data-icon="folder"><span>Destination</span><small id="fmBaseLabel">/TeraboxSync</small></button>
+          <button class="fm-place" id="fmPlaceMirror" type="button" data-path="" data-icon="folder"><span>Synced folder</span><small id="fmMirrorLabel">—</small></button>
+          <div class="fm-side-note">Browse your Terabox folders, create new ones, and copy or move files around.</div>
+        </aside>
+
+        <section class="fm-panel">
+          <div class="fm-toolbar">
+            <div class="fm-crumbs" id="fmCrumbs" aria-label="Current folder path"></div>
+            <div class="fm-tools">
+              <button class="btn btn-secondary btn-small" id="btnFmNewFolder" type="button" data-icon="folderPlus"><span>New folder</span></button>
+              <button class="btn btn-ghost btn-small" id="btnFmCopy" type="button" data-icon="copy" disabled><span>Copy</span></button>
+              <button class="btn btn-ghost btn-small" id="btnFmMove" type="button" data-icon="move" disabled><span>Move</span></button>
+              <button class="icon-btn icon-btn-small" id="btnFmRefresh" type="button" data-icon="refresh" title="Refresh folder" aria-label="Refresh folder"></button>
+            </div>
+          </div>
+
+          <div class="fm-subbar">
+            <div class="fm-summary" id="fmSummary"></div>
+            <div class="fm-search">
+              <span data-icon="search"></span>
+              <input id="fmFilter" type="search" placeholder="Filter this folder" autocomplete="off" spellcheck="false" aria-label="Filter files in this folder">
+            </div>
+          </div>
+
+          <div class="fm-body">
+            <div class="fm-table-head"><span>Name</span><span>Size</span><span>Modified</span></div>
+            <div class="fm-list" id="fmList" role="listbox" aria-multiselectable="true" aria-label="Terabox files and folders"></div>
+            <div class="fm-state" id="fmState" hidden></div>
+          </div>
+
+          <div class="fm-foot">
+            <span class="fm-foot-path" id="fmFootPath">/</span>
+            <button class="link-btn" id="btnFmOpenBrowser" type="button">Open on terabox.com</button>
+          </div>
+        </section>
       </section>
     </main>
 
@@ -385,6 +433,55 @@
         <div class="spacer"></div>
         <button class="btn btn-ghost" id="btnSessionCancel">Cancel</button>
         <button class="btn btn-primary" id="btnSessionConnect">Connect with key</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Destination picker for Copy / Move -->
+  <div class="modal-backdrop" id="fmDestModal" hidden>
+    <div class="modal modal-fm" role="dialog" aria-modal="true" aria-labelledby="fmDestTitle">
+      <div class="modal-head">
+        <div>
+          <div class="modal-title" id="fmDestTitle">Choose destination</div>
+          <div class="modal-sub" id="fmDestSub">Pick a folder on Terabox.</div>
+        </div>
+        <button class="icon-btn" id="btnFmDestClose" type="button" data-icon="x" aria-label="Close destination picker"></button>
+      </div>
+      <div class="fm-dest-bar">
+        <button class="mini-btn" id="fmDestUp" type="button">Up</button>
+        <div class="fm-crumbs compact" id="fmDestCrumbs"></div>
+        <button class="btn btn-text btn-small" id="btnFmDestNewFolder" type="button" data-icon="folderPlus"><span>New folder</span></button>
+      </div>
+      <div class="fm-dest-list" id="fmDestList"></div>
+      <div class="modal-foot">
+        <span class="fm-dest-path" id="fmDestPath">/</span>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" id="btnFmDestCancel" type="button">Cancel</button>
+        <button class="btn btn-primary" id="btnFmDestChoose" type="button">Copy here</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- New folder dialog -->
+  <div class="modal-backdrop" id="fmFolderModal" hidden>
+    <div class="modal modal-session" role="dialog" aria-modal="true" aria-labelledby="fmFolderTitle">
+      <div class="modal-head">
+        <div>
+          <div class="modal-title" id="fmFolderTitle">New folder on Terabox</div>
+          <div class="modal-sub">Give the folder a name. It appears right away.</div>
+        </div>
+        <button class="icon-btn" id="btnFmFolderClose" type="button" data-icon="x" aria-label="Close new folder dialog"></button>
+      </div>
+      <div class="modal-body">
+        <label class="field-label" for="fmFolderName">Folder name</label>
+        <input id="fmFolderName" class="fm-folder-input" type="text" spellcheck="false" autocomplete="off" placeholder="e.g. Archive">
+        <div class="field-help">Created inside <code id="fmFolderParent">/</code>.</div>
+        <div class="session-error" id="fmFolderError" role="alert" hidden></div>
+      </div>
+      <div class="modal-foot">
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" id="btnFmFolderCancel" type="button">Cancel</button>
+        <button class="btn btn-primary" id="btnFmFolderCreate" type="button">Create folder</button>
       </div>
     </div>
   </div>

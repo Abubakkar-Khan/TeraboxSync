@@ -120,6 +120,15 @@ def _raise_for_errno(data: dict, default: str) -> None:
     raise TeraboxApiError(msg, code)
 
 
+def normalize_remote_path(path: str) -> str:
+    """Normalize a Terabox absolute path; raise ValueError for unsafe paths."""
+    raw = str(path or "").strip().replace("\\", "/")
+    parts = [p for p in raw.split("/") if p and p != "."]
+    if any(p == ".." for p in parts):
+        raise ValueError("Folder paths cannot contain '..'.")
+    return "/" + "/".join(parts)
+
+
 def _chunks(items: list, size: int) -> Iterable[list]:
     for i in range(0, len(items), size):
         yield items[i : i + size]
@@ -901,7 +910,7 @@ class TeraboxClient:
                     continue
                 raise TeraboxApiError(_message(data) or f"Terabox could not finish the task ({status}).")
             raise TeraboxApiError(_message(data) or f"Terabox task failed (error {code}).", code)
-        raise TeraboxError("Timed out waiting for Terabox to finish the delete task.")
+        raise TeraboxError("Timed out waiting for Terabox to finish the task.")
 
     def delete_paths(self, remote_paths: list[str]) -> None:
         """Delete remote files/folders (Terabox moves them to its recycle bin)."""
@@ -924,6 +933,40 @@ class TeraboxClient:
             if code == -9:
                 continue
             _raise_for_errno(data, "Could not delete from Terabox")
+
+    def _filemanager_batch(self, opera: str, remote_paths: list[str], dest: str) -> None:
+        """Copy or move remote items into ``dest`` through Terabox's file manager."""
+        paths = [normalize_remote_path(p) for p in remote_paths if p]
+        dest = normalize_remote_path(dest)
+        if not paths:
+            return
+        for src in paths:
+            if src == dest or dest.startswith(src + "/"):
+                raise TeraboxError(f"Cannot {opera} a folder into itself or one of its subfolders.")
+        for batch in _chunks(paths, 30):
+            data = self._api(
+                "/api/filemanager",
+                method="POST",
+                params={"opera": opera, "async": "2", "onnest": "fail"},
+                form={"filelist": json.dumps(batch, ensure_ascii=False), "dest": dest},
+            )
+            code = _errno(data)
+            if code == 0:
+                taskid = data.get("taskid")
+                if taskid:
+                    self._wait_task(str(taskid), batch)
+                continue
+            if code == -9:
+                continue
+            _raise_for_errno(data, f"Could not {opera} on Terabox")
+
+    def copy_paths(self, remote_paths: list[str], dest: str) -> None:
+        """Copy remote files/folders into ``dest``."""
+        self._filemanager_batch("copy", remote_paths, dest)
+
+    def move_paths(self, remote_paths: list[str], dest: str) -> None:
+        """Move remote files/folders into ``dest``."""
+        self._filemanager_batch("move", remote_paths, dest)
 
     # ------------------------------------------------------------------ upload
     def open_remote_dir(self, remote_dir: str):

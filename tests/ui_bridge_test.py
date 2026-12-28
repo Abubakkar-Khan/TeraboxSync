@@ -400,6 +400,88 @@ def main() -> int:
                 page.wait_for_timeout(120)
         expect(len(calls("open_logs_folder")) == 1, "open_logs_folder called")
 
+        # 15. Terabox Files page: browse, create folder, copy and move
+        fm_entries = {
+            "/": [
+                {"name": "TeraboxSync", "path": "/TeraboxSync", "is_dir": True, "size": 0, "mtime": 1700000000},
+                {"name": "Archive", "path": "/Archive", "is_dir": True, "size": 0, "mtime": 1700000000},
+                {"name": "welcome.txt", "path": "/welcome.txt", "is_dir": False, "size": 128, "mtime": 1700000000},
+            ],
+            "/TeraboxSync": [
+                {"name": "Projects", "path": "/TeraboxSync/Projects", "is_dir": True, "size": 0, "mtime": 1700000000},
+                {"name": "notes.md", "path": "/TeraboxSync/notes.md", "is_dir": False, "size": 4096, "mtime": 1700000000},
+            ],
+        }
+        page.evaluate("""entries => {
+          window.__api_responses.fm_list = path => ({ ok: true, path, entries: entries[path] || [] });
+          window.__api_responses.fm_mkdir = (parent, name) => ({ ok: true, path: parent.replace(/\\/$/, '') + '/' + name });
+          window.__api_responses.fm_copy = (paths, dest) => ({ ok: true, path: dest });
+          window.__api_responses.fm_move = (paths, dest) => ({ ok: true, path: dest });
+          window.__api_responses.open_terabox_path = () => ({ ok: true });
+        }""", fm_entries)
+        s = with_folder(revision=12, connection={"connected": True, "has_saved_session": True},
+                        setup={"has_folder": True, "local_root": "C:\\Users\\Alex\\Documents\\Projects",
+                               "local_name": "Projects", "remote_root": "/TeraboxSync/Projects", "remote_base": "/TeraboxSync"})
+        push(s)
+        page.click("#tabFiles")
+        page.wait_for_timeout(200)
+        expect(not page.locator("#content").is_visible() and page.locator("#filesView").is_visible(), "Terabox Files view shown")
+        expect(page.locator(".view-tab.active").count() == 1 and "Terabox Files" in text("#tabFiles"), "files tab active")
+        expect(page.locator("#fmList .fm-row").count() == 0 and "No matching" not in text("#fmState"), "empty folder state for unmocked path")
+        page.click("#fmPlaceRoot")
+        page.wait_for_timeout(150)
+        expect(page.locator("#fmList .fm-row").count() == 3, f"root lists 3 entries, got {page.locator('#fmList .fm-row').count()}")
+        expect(page.locator("#fmList .fm-row >> nth=0").get_attribute("data-path") == "/Archive", "folders sorted first")
+        expect(page.locator("#fmList .fm-row >> nth=2").get_attribute("data-path") == "/welcome.txt", "files after folders")
+        expect(text("#fmFootPath") == "/", "breadcrumb/foot path at root")
+        # Select a row -> copy via destination picker
+        page.click("#fmList .fm-row >> nth=1")
+        page.wait_for_timeout(100)
+        expect(text("#btnFmCopy") == "Copy (1)" and not page.locator("#btnFmCopy").is_disabled(), "copy button reflects selection")
+        page.click("#btnFmCopy")
+        page.wait_for_timeout(150)
+        expect(page.locator("#fmDestModal").is_visible() and text("#fmDestTitle") == "Copy to folder", "destination picker visible")
+        expect(page.locator("#btnFmDestChoose").is_disabled(), "copying a folder into itself is disabled")
+        page.click("#fmDestList .fm-dest-row >> nth=0")
+        page.wait_for_timeout(150)
+        expect(text("#fmDestPath") == "/Archive", "destination navigated into folder")
+        page.click("#btnFmDestChoose")
+        page.wait_for_timeout(200)
+        fm_copy = calls("fm_copy")
+        expect(len(fm_copy) == 1 and fm_copy[0][1] == ["/TeraboxSync"] and fm_copy[0][2] == "/Archive",
+               f"fm_copy payload: {fm_copy}")
+        expect(not page.locator("#fmDestModal").is_visible(), "destination picker closed after copy")
+        # Row action -> move
+        page.click("#fmList .fm-row >> nth=2 >> [data-row-action=move]")
+        page.wait_for_timeout(150)
+        expect(text("#fmDestTitle") == "Move to folder", "move picker opened from row action")
+        expect(page.locator("#btnFmDestChoose").is_disabled(), "same-folder move is disabled")
+        page.click("#fmDestList .fm-dest-row >> nth=0")
+        page.wait_for_timeout(150)
+        page.click("#btnFmDestChoose")
+        page.wait_for_timeout(200)
+        fm_move = calls("fm_move")
+        expect(len(fm_move) == 1 and fm_move[0][1] == ["/welcome.txt"] and fm_move[0][2] == "/Archive",
+               f"fm_move payload: {fm_move}")
+        # New folder dialog
+        page.click("#btnFmNewFolder")
+        page.wait_for_timeout(120)
+        expect(page.locator("#fmFolderModal").is_visible() and text("#fmFolderParent") == "/", "new folder modal at root")
+        page.click("#btnFmFolderCreate")
+        page.wait_for_timeout(100)
+        expect("Enter a folder name" in text("#fmFolderError"), "empty folder name rejected")
+        page.fill("#fmFolderName", "Backups")
+        page.click("#btnFmFolderCreate")
+        page.wait_for_timeout(200)
+        fm_mkdir = calls("fm_mkdir")
+        expect(len(fm_mkdir) == 1 and fm_mkdir[0][1] == "/" and fm_mkdir[0][2] == "Backups", f"fm_mkdir payload: {fm_mkdir}")
+        expect(not page.locator("#fmFolderModal").is_visible(), "folder modal closed after create")
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(100)
+        page.click("#tabSync")
+        page.wait_for_timeout(150)
+        expect(page.locator("#content").is_visible() and not page.locator("#filesView").is_visible(), "sync view restored")
+
         for c in console:
             problems.append("console: " + c)
         browser.close()

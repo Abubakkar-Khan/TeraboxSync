@@ -397,6 +397,33 @@ class Api:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+    # ---- Terabox file manager
+    def fm_list(self, path: Any) -> dict:
+        return self._app.engine.fm_list(str(path or "/"))
+
+    def fm_mkdir(self, parent: Any, name: Any) -> dict:
+        return self._app.engine.fm_mkdir(str(parent or "/"), str(name or ""))
+
+    def fm_copy(self, paths: Any, dest: Any) -> dict:
+        if not isinstance(paths, list) or not paths:
+            return {"ok": False, "error": "Select at least one item to copy."}
+        return self._app.engine.fm_copy([str(p) for p in paths], str(dest or "/"))
+
+    def fm_move(self, paths: Any, dest: Any) -> dict:
+        if not isinstance(paths, list) or not paths:
+            return {"ok": False, "error": "Select at least one item to move."}
+        return self._app.engine.fm_move([str(p) for p in paths], str(dest or "/"))
+
+    def open_terabox_path(self, path: Any) -> dict:
+        raw = str(path or "/").strip() or "/"
+        encoded = urllib.parse.quote(raw if raw.startswith("/") else "/" + raw, safe="/")
+        url = "https://www.terabox.com/main?category=all&path=" + encoded
+        try:
+            webbrowser.open(url)
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
     def open_logs_folder(self) -> dict:
         try:
             os.startfile(str(logs_dir()))  # type: ignore[attr-defined]

@@ -22,7 +22,7 @@ from . import __version__
 from .config import Config, normalize_remote_base
 from .paths import browser_profile_dir, app_data_dir
 from .state import FileRecord, SyncState
-from .terabox import AuthExpired, RemoteEntry, RemoteNotFound, TeraboxError
+from .terabox import AuthExpired, RemoteEntry, RemoteNotFound, TeraboxError, normalize_remote_path
 
 logger = logging.getLogger("terabox_sync")
 
@@ -195,6 +195,10 @@ class _CommandQueue(queue.Queue):
         super().put(item, *args, **kwargs)
         self._wake.set()
 
+    def pending(self) -> bool:
+        with self.mutex:
+            return bool(self.queue)
+
 
 @dataclass
 class DeleteTask:
@@ -205,7 +209,11 @@ class DeleteTask:
 
 # --------------------------------------------------------------------------- pacing
 class _PassInterrupted(Exception):
-    """Raised when the user pauses or quits while the engine is resting."""
+    """Raised when a sync pass must stop at a safe boundary."""
+
+    def __init__(self, reason: str = "pause"):
+        super().__init__(reason)
+        self.reason = reason
 
 
 class _Pacer:
@@ -245,6 +253,9 @@ class _Pacer:
 
     def rest(self, seconds: float) -> None:
         if seconds <= 0:
+            return
+        # Interactive file management gets the browser immediately: skip human pacing.
+        if self.engine._fm_waiting.is_set() and not self.engine.paused and not self.engine._stop.is_set():
             return
         deadline = time.monotonic() + seconds
         while True:
@@ -289,6 +300,9 @@ class SyncEngine:
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._cmd_q: "queue.Queue[tuple]" = _CommandQueue(self._wake)
+        self._fm_q: "queue.Queue[tuple]" = _CommandQueue(self._wake)
+        self._fm_waiting = threading.Event()
+        self._fm_resume = False
         self._thread: Optional[threading.Thread] = None
 
         # status (guarded by _lock)
@@ -342,6 +356,15 @@ class SyncEngine:
         except Exception:
             pass
         self.cmd_q.put(("quit",))
+        # Release any in-flight file-manager calls so the UI is never left waiting.
+        while True:
+            try:
+                _, done, box, _ = self._fm_q.get_nowait()
+            except queue.Empty:
+                break
+            box["result"] = {"ok": False, "error": "Terabox Sync is closing."}
+            done.set()
+        self._fm_waiting.clear()
         th = self._thread
         if th and th.is_alive() and th is not threading.current_thread():
             th.join(timeout=timeout)
@@ -360,6 +383,23 @@ class SyncEngine:
         self.log("info", "Terabox Sync is ready.")
         self._queue(("autoconnect",))
         while not self._stop.is_set():
+            # Interactive file-manager requests run ahead of sync work.
+            while True:
+                try:
+                    cmd = self._fm_q.get_nowait()
+                except queue.Empty:
+                    break
+                if not self._fm_q.pending():
+                    self._fm_waiting.clear()
+                try:
+                    self._handle_fm_command(cmd)
+                except Exception as exc:  # never let the worker die
+                    logger.exception("File manager command failed: %r", cmd)
+                    _, done, box, _ = cmd
+                    box["result"] = {"ok": False, "error": f"Unexpected error: {exc}"}
+                    done.set()
+                if self._stop.is_set():
+                    break
             while True:
                 try:
                     cmd = self._cmd_q.get_nowait()
@@ -374,6 +414,9 @@ class SyncEngine:
                     break
             if self._stop.is_set():
                 break
+            if self._fm_resume and not self.paused and not self.login_active and self.connected and self._has_root():
+                self._fm_resume = False
+                self._queue(("run_pass", False, "resume"))
             try:
                 next_at = self._tick()
             except Exception:
@@ -753,6 +796,101 @@ class SyncEngine:
     def request_reload(self, previous: Optional[dict] = None) -> None:
         self._queue(("reload", previous or {}))
 
+    # ------------------------------------------------------------------ file manager
+    def _fm_call(self, op: str, **kwargs) -> dict:
+        """Run an interactive Terabox file-manager operation on the engine thread."""
+        done = threading.Event()
+        box: dict[str, Any] = {}
+        self._fm_q.put((op, done, box, kwargs))
+        self._fm_waiting.set()
+        if not done.wait(timeout=120.0):
+            return {"ok": False, "error": "Terabox is taking too long to respond. Please try again."}
+        return box.get("result") or {"ok": False, "error": "Terabox did not respond."}
+
+    def fm_list(self, path: str) -> dict:
+        return self._fm_call("list", path=path)
+
+    def fm_mkdir(self, parent: str, name: str) -> dict:
+        return self._fm_call("mkdir", parent=parent, name=name)
+
+    def fm_copy(self, paths: list[str], dest: str) -> dict:
+        return self._fm_call("copy", paths=paths, dest=dest)
+
+    def fm_move(self, paths: list[str], dest: str) -> dict:
+        return self._fm_call("move", paths=paths, dest=dest)
+
+    def _handle_fm_command(self, cmd: tuple) -> None:
+        op, done, box, kwargs = cmd
+        if self._stop.is_set():
+            box["result"] = {"ok": False, "error": "Terabox Sync is closing."}
+            done.set()
+            return
+        try:
+            result = self._do_fm(op, **kwargs)
+        except AuthExpired as exc:
+            self._handle_auth_expired(exc.message)
+            result = {"ok": False, "error": exc.message, "auth": True}
+        except ValueError as exc:
+            result = {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            logger.warning("File manager %s failed: %s", op, exc)
+            result = {"ok": False, "error": str(exc) or "Terabox could not complete that action."}
+        box["result"] = result
+        done.set()
+
+    def _fm_ensure_connected(self) -> bool:
+        if self.connected and not self.login_active:
+            return True
+        if self.login_active:
+            return False
+        return bool(self._auto_connect(initial=False))
+
+    def _do_fm(self, op: str, **kwargs) -> dict:
+        if not self._fm_ensure_connected():
+            return {"ok": False, "error": "Connect your Terabox account first.", "auth": True}
+        if op == "list":
+            path = normalize_remote_path(kwargs.get("path") or "/")
+            entries = self.backend.list_dir(path)
+            return {
+                "ok": True,
+                "path": path,
+                "entries": [
+                    {
+                        "name": e.name,
+                        "path": e.path or ("" if path == "/" else path) + "/" + e.name,
+                        "is_dir": bool(e.is_dir),
+                        "size": int(e.size or 0),
+                        "mtime": int(e.mtime or 0),
+                    }
+                    for e in entries
+                ],
+            }
+        if op == "mkdir":
+            parent = normalize_remote_path(kwargs.get("parent") or "/")
+            name = str(kwargs.get("name") or "").strip()
+            if not name or "/" in name or "\\" in name or name in (".", ".."):
+                raise ValueError("Enter a folder name without slashes.")
+            path = ("" if parent == "/" else parent) + "/" + name
+            self.backend.mkdir(path)
+            self.log("folder", f"Created folder on Terabox: {path}")
+            return {"ok": True, "path": path}
+        if op in ("copy", "move"):
+            raw_paths = kwargs.get("paths") or []
+            if not isinstance(raw_paths, (list, tuple)) or not raw_paths or len(raw_paths) > 50:
+                raise ValueError("Select between 1 and 50 items.")
+            paths = [normalize_remote_path(p) for p in raw_paths]
+            dest = normalize_remote_path(kwargs.get("dest") or "/")
+            if op == "copy":
+                self.backend.copy_paths(paths, dest)
+                verb = "Copied"
+            else:
+                self.backend.move_paths(paths, dest)
+                verb = "Moved"
+            noun = "item" if len(paths) == 1 else f"{len(paths)} items"
+            self.log("info", f"{verb} {noun} on Terabox to {dest}.")
+            return {"ok": True, "path": dest}
+        return {"ok": False, "error": "Unknown file-manager action."}
+
     def _handle_sync_now(self) -> None:
         if self.login_active:
             return
@@ -923,6 +1061,13 @@ class SyncEngine:
             self._pass(verify_remote, trigger)
         except AuthExpired as exc:
             self._handle_auth_expired(exc.message)
+        except _PassInterrupted as exc:
+            # A file-manager request stepped in at a safe boundary; resume right after.
+            if exc.reason == "fm":
+                self._fm_resume = True
+            else:
+                self.last_result = "paused"
+                self.log("info", "Sync paused. Remaining changes will continue when you resume.")
         except Exception as exc:
             logger.exception("Sync pass failed")
             self.last_error = str(exc)
@@ -940,7 +1085,13 @@ class SyncEngine:
                 self._pass_seq += 1
             self._emit_state(force=True)
 
+    def _check_fm_interrupt(self) -> None:
+        """Stop a sync pass at a safe boundary when interactive file management is waiting."""
+        if self._fm_waiting.is_set() and not self.paused and not self._stop.is_set():
+            raise _PassInterrupted("fm")
+
     def _pass(self, verify_remote: bool, trigger: str) -> None:
+        self._check_fm_interrupt()
         cfg = self.config.snapshot()
         self._pacer.configure(cfg)
         root = cfg.get("local_root") or ""
@@ -1095,7 +1246,8 @@ class SyncEngine:
             skipped=skipped,
         )
 
-        # ---- pause request during planning: stop before touching anything -------
+        # ---- pause/interrupt request during planning: stop before touching anything
+        self._check_fm_interrupt()
         if self.paused:
             self.last_result = "paused"
             self.log("info", "Paused before changes were made.")
@@ -1109,7 +1261,9 @@ class SyncEngine:
             self._set_progress(phase="deleting", current="")
             try:
                 failed_files, failed_dirs = self._execute_deletes(file_deletes, dir_deletes, covered_files, rc)
-            except _PassInterrupted:
+            except _PassInterrupted as exc:
+                if exc.reason == "fm":
+                    raise
                 self.last_result = "paused"
                 self.log("info", "Sync paused. Remaining changes will continue when you resume.")
                 self._set_progress(phase="idle", current="", file_progress=0.0)
@@ -1138,7 +1292,9 @@ class SyncEngine:
                 self.state.upsert_dir(rel, join_remote(self._remote_root, rel))
         except AuthExpired:
             raise
-        except _PassInterrupted:
+        except _PassInterrupted as exc:
+            if exc.reason == "fm":
+                raise
             self.last_result = "paused"
             self.log("info", "Sync paused. Remaining changes will continue when you resume.")
             self._set_progress(phase="idle", current="", file_progress=0.0)
@@ -1156,6 +1312,7 @@ class SyncEngine:
         uploaded = 0
         paused_mid = False
         for idx, task in enumerate(uploads):
+            self._check_fm_interrupt()
             if self._stop.is_set() or self.paused:
                 paused_mid = True
                 break
@@ -1179,7 +1336,9 @@ class SyncEngine:
                 self._throttled_emit()
             except AuthExpired:
                 raise
-            except _PassInterrupted:
+            except _PassInterrupted as exc:
+                if exc.reason == "fm":
+                    raise
                 paused_mid = True
                 break
             except Exception as exc:
@@ -1479,7 +1638,7 @@ class SyncEngine:
         """Testing helper: wait until the engine is not busy and has no queued work."""
         deadline = time.time() + timeout
         while time.time() < deadline:
-            if not self.busy and self._cmd_q.empty() and not self.login_active:
+            if not self.busy and self._cmd_q.empty() and self._fm_q.empty() and not self._fm_resume and not self.login_active:
                 return True
             time.sleep(0.05)
         return False

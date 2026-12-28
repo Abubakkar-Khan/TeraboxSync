@@ -95,5 +95,11 @@ class TeraboxBackend:
     def delete_paths(self, remote_paths: list[str]) -> None:
         self.client.delete_paths(remote_paths)
 
+    def copy_paths(self, remote_paths: list[str], dest: str) -> None:
+        self.client.copy_paths(remote_paths, dest)
+
+    def move_paths(self, remote_paths: list[str], dest: str) -> None:
+        self.client.move_paths(remote_paths, dest)
+
     def upload_file(self, local_path, remote_dir: str, progress_cb=None) -> RemoteEntry:
         return self.client.upload_file(local_path, remote_dir, progress_cb=progress_cb)

@@ -24,6 +24,10 @@
     inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
     play: '<polygon points="6 3 20 12 6 21 6 3"/>',
     refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+    file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>',
+    copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    move: '<path d="M5 9l-3 3 3 3"/><path d="M2 12h14"/><path d="M19 9l3 3-3 3"/><path d="M22 12H8"/>',
+    search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   };
 
   const $ = (id) => document.getElementById(id);
@@ -41,6 +45,7 @@
   let settingsKeyPending = false;  // session key submitted from Settings, waiting for engine state
   let settingsKeyStartRev = 0;
   let settingsKeyFailed = false;
+  let activeView = 'sync';   // 'sync' | 'files'
 
   // ------------------------------------------------------------------ helpers
   const esc = (value) => String(value == null ? '' : value)
@@ -79,6 +84,28 @@
     if (d < 7) return `${d} days ago`;
     try { return new Date(ts * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' }); }
     catch (e) { return ''; }
+  }
+
+  function fmtDate(ts) {
+    if (!ts) return '—';
+    try { return new Date(Number(ts) * 1000).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }); }
+    catch (e) { return '—'; }
+  }
+
+  function normPath(p) {
+    const parts = String(p || '').replace(/\\/g, '/').split('/').filter((x) => x && x !== '.' && x !== '..');
+    return '/' + parts.join('/');
+  }
+
+  function parentPath(p) {
+    const clean = normPath(p);
+    const i = clean.lastIndexOf('/');
+    return i <= 0 ? '/' : clean.slice(0, i);
+  }
+
+  function baseName(p) {
+    const parts = normPath(p).split('/').filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : '/';
   }
 
   function errText(err) {
@@ -584,6 +611,12 @@
         Sparks.confetti(r.left + r.width * 0.5, r.top + 10);
       }
       lastMode = v.mode;
+    }
+
+    if (activeView === 'files') {
+      FileManager.places();
+      document.title = 'Terabox Files · Terabox Sync';
+      return;
     }
 
     // Live taskbar / title text while uploading.
@@ -1279,8 +1312,472 @@
     }
   }
 
+  // ------------------------------------------------------------------ Terabox Files page
+  const FileManager = (() => {
+    const fm = {
+      initialized: false,
+      path: '/',
+      entries: [],
+      selected: new Set(),
+      loading: false,
+      error: '',
+      notConnected: false,
+      filter: '',
+      busy: false,
+      loadSeq: 0,
+      dest: { path: '/', entries: [], loading: false, error: '', mode: 'copy', sources: [], seq: 0 },
+      folderParent: '/',
+      folderTarget: 'main',
+    };
+
+    function places() {
+      const setup = (S && S.setup) || {};
+      const base = normPath(setup.remote_base || '/TeraboxSync');
+      const mirror = normPath(setup.remote_root || base);
+      $('fmBaseLabel').textContent = base;
+      $('fmMirrorLabel').textContent = setup.has_folder ? mirror : '—';
+      $('fmPlaceBase').dataset.path = base;
+      $('fmPlaceMirror').dataset.path = setup.has_folder ? mirror : '';
+      $('fmPlaceMirror').disabled = !setup.has_folder;
+      for (const id of ['fmPlaceRoot', 'fmPlaceBase', 'fmPlaceMirror']) {
+        const el = $(id);
+        el.classList.toggle('active', !!el.dataset.path && normPath(el.dataset.path) === fm.path);
+      }
+    }
+
+    function crumbs(path, host, onPick) {
+      const parts = normPath(path).split('/').filter(Boolean);
+      const steps = [{ label: '/', path: '/' }];
+      let cur = '';
+      for (const p of parts) { cur += '/' + p; steps.push({ label: p, path: cur }); }
+      host.innerHTML = steps.map((s, i) =>
+        `${i ? '<span class="fm-crumb-sep">/</span>' : ''}<button type="button" class="fm-crumb${i === steps.length - 1 ? ' current' : ''}" data-path="${esc(s.path)}" title="${esc(s.path)}">${esc(s.label)}</button>`
+      ).join('');
+      host.onclick = (e) => {
+        const btn = e.target && e.target.closest ? e.target.closest('.fm-crumb') : null;
+        if (btn) onPick(btn.dataset.path);
+      };
+    }
+
+    function sortEntries(list) {
+      return list.slice().sort((a, b) => {
+        if (!!a.is_dir !== !!b.is_dir) return a.is_dir ? -1 : 1;
+        return String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true, sensitivity: 'base' });
+      });
+    }
+
+    function visibleEntries() {
+      const q = String(fm.filter || '').trim().toLowerCase();
+      if (!q) return fm.entries;
+      return fm.entries.filter((e) => String(e.name || '').toLowerCase().includes(q));
+    }
+
+    function enter() {
+      places();
+      if (!fm.initialized) {
+        fm.initialized = true;
+        fm.path = (S && S.setup && S.setup.remote_root) || '/';
+        load(fm.path);
+      } else {
+        renderMain();
+      }
+    }
+
+    async function load(path) {
+      const token = ++fm.loadSeq;
+      fm.path = normPath(path);
+      fm.selected.clear();
+      fm.loading = true;
+      fm.error = '';
+      fm.notConnected = false;
+      renderMain();
+      try {
+        const res = await callApi('fm_list', fm.path);
+        if (token !== fm.loadSeq) return;
+        if (!res || !res.ok) {
+          fm.entries = [];
+          fm.notConnected = !!(res && res.auth);
+          fm.error = (res && res.error) || 'Could not load this folder.';
+        } else {
+          fm.entries = sortEntries(Array.isArray(res.entries) ? res.entries : []);
+        }
+      } catch (err) {
+        if (token !== fm.loadSeq) return;
+        fm.entries = [];
+        fm.error = errText(err);
+      }
+      fm.loading = false;
+      renderMain();
+    }
+
+    function renderMain() {
+      if (!activeView || activeView !== 'files') return;
+      places();
+      crumbs(fm.path, $('fmCrumbs'), (p) => load(p));
+      $('fmFootPath').textContent = fm.path;
+      $('fmFilter').value = fm.filter;
+
+      const count = fm.selected.size;
+      const copyBtn = $('btnFmCopy');
+      const moveBtn = $('btnFmMove');
+      copyBtn.disabled = !count || fm.busy || fm.loading || !!fm.error;
+      moveBtn.disabled = !count || fm.busy || fm.loading || !!fm.error;
+      copyBtn.innerHTML = `${icon('copy')}<span>${count ? `Copy (${count})` : 'Copy'}</span>`;
+      moveBtn.innerHTML = `${icon('move')}<span>${count ? `Move (${count})` : 'Move'}</span>`;
+      $('btnFmNewFolder').disabled = fm.busy || fm.notConnected;
+      $('btnFmRefresh').disabled = fm.busy || fm.loading;
+
+      const dirs = fm.entries.filter((e) => e.is_dir).length;
+      const files = fm.entries.length - dirs;
+      let summary = `${dirs} folder${dirs === 1 ? '' : 's'} · ${files} file${files === 1 ? '' : 's'}`;
+      if (fm.loading) summary = 'Loading folder…';
+      else if (count) summary += ` · <b>${count} selected</b>`;
+      $('fmSummary').innerHTML = summary;
+
+      const list = $('fmList');
+      const state = $('fmState');
+      if (fm.loading) {
+        list.hidden = true;
+        state.hidden = false;
+        state.innerHTML = '<div class="fm-skeleton"><i></i><i></i><i></i><i></i><i></i><i></i></div>';
+        return;
+      }
+      if (fm.error) {
+        list.hidden = true;
+        state.hidden = false;
+        state.innerHTML = `<div class="fm-state-art">${icon(fm.notConnected ? 'cloud' : 'alertTriangle')}</div>
+          <div class="fm-state-title">${fm.notConnected ? 'Connect your Terabox account' : 'Could not open this folder'}</div>
+          <div class="fm-state-sub">${esc(fm.error)}</div>
+          ${fm.notConnected
+            ? '<button class="btn btn-secondary btn-small" id="btnFmStateConnect" type="button">Connect Terabox</button>'
+            : '<button class="btn btn-secondary btn-small" id="btnFmStateRetry" type="button">Try again</button>'}`;
+        return;
+      }
+      const rows = visibleEntries();
+      if (!rows.length) {
+        list.hidden = true;
+        state.hidden = false;
+        state.innerHTML = `<div class="fm-state-art">${icon(fm.filter ? 'search' : 'folderPlus')}</div>
+          <div class="fm-state-title">${fm.filter ? 'No matching items' : 'This folder is empty'}</div>
+          <div class="fm-state-sub">${fm.filter ? 'Try a different filter, or clear the search box.' : 'Create a folder here, or copy and move items into it.'}</div>
+          ${fm.filter ? '' : '<button class="btn btn-secondary btn-small" id="btnFmStateNewFolder" type="button">New folder</button>'}`;
+        return;
+      }
+      list.hidden = false;
+      state.hidden = true;
+      list.innerHTML = rows.map((e, i) => {
+        const path = e.path || (fm.path === '/' ? '/' + e.name : fm.path + '/' + e.name);
+        const sel = fm.selected.has(path);
+        return `<div class="fm-row${e.is_dir ? ' is-dir' : ''}${sel ? ' selected' : ''}" data-path="${esc(path)}" data-dir="${e.is_dir ? '1' : '0'}" role="option" aria-selected="${sel}" tabindex="0" style="animation-delay:${Math.min(i, 12) * 18}ms">
+          <input class="fm-check" type="checkbox" ${sel ? 'checked' : ''} aria-label="Select ${esc(e.name)}">
+          <div class="fm-name"><span class="fm-type">${icon(e.is_dir ? 'folder' : 'file')}</span><span class="fm-name-text" title="${esc(e.name)}">${esc(e.name)}</span></div>
+          <span class="fm-size">${e.is_dir ? '—' : fmtBytes(e.size)}</span>
+          <span class="fm-mtime">${fmtDate(e.mtime)}</span>
+          <span class="fm-row-actions">
+            <button class="fm-row-btn" type="button" data-row-action="copy" title="Copy this item">Copy</button>
+            <button class="fm-row-btn" type="button" data-row-action="move" title="Move this item">Move</button>
+          </span>
+        </div>`;
+      }).join('');
+    }
+
+    function toggle(path, on) {
+      if (on) fm.selected.add(path);
+      else fm.selected.delete(path);
+    }
+
+    // ------------------------------------------------------------------ destination picker
+    async function loadDest(path) {
+      const token = ++fm.dest.seq;
+      fm.dest.path = normPath(path);
+      fm.dest.loading = true;
+      fm.dest.error = '';
+      renderDest();
+      try {
+        const res = await callApi('fm_list', fm.dest.path);
+        if (token !== fm.dest.seq) return;
+        if (!res || !res.ok) {
+          fm.dest.entries = [];
+          fm.dest.error = (res && res.error) || 'Could not load this folder.';
+        } else {
+          fm.dest.entries = sortEntries((Array.isArray(res.entries) ? res.entries : []).filter((e) => e.is_dir));
+        }
+      } catch (err) {
+        if (token !== fm.dest.seq) return;
+        fm.dest.entries = [];
+        fm.dest.error = errText(err);
+      }
+      fm.dest.loading = false;
+      renderDest();
+    }
+
+    function renderDest() {
+      const d = fm.dest;
+      $('fmDestPath').textContent = d.path;
+      $('fmDestUp').disabled = d.path === '/' || d.loading;
+      crumbs(d.path, $('fmDestCrumbs'), (p) => loadDest(p));
+      const list = $('fmDestList');
+      if (d.loading) {
+        list.innerHTML = '<div class="fm-skeleton"><i></i><i></i><i></i><i></i></div>';
+      } else if (d.error) {
+        list.innerHTML = `<div class="fm-state"><div class="fm-state-title">Could not open this folder</div><div class="fm-state-sub">${esc(d.error)}</div><button class="btn btn-secondary btn-small" id="btnFmDestRetry" type="button">Try again</button></div>`;
+      } else if (!d.entries.length) {
+        list.innerHTML = '<div class="fm-state"><div class="fm-state-title">No subfolders here</div><div class="fm-state-sub">You can still choose this folder, or create a new one.</div></div>';
+      } else {
+        list.innerHTML = d.entries.map((e) => {
+          const path = e.path || (d.path === '/' ? '/' + e.name : d.path + '/' + e.name);
+          return `<div class="fm-dest-row" data-path="${esc(path)}" role="button" tabindex="0">${icon('folder')}<span title="${esc(path)}">${esc(e.name)}</span></div>`;
+        }).join('');
+      }
+      const invalid = !d.sources.length || d.sources.some((s) =>
+        d.path === s || d.path.startsWith(s + '/') || parentPath(s) === d.path);
+      const btn = $('btnFmDestChoose');
+      btn.disabled = d.loading || !!d.error || fm.busy || invalid;
+      btn.textContent = d.mode === 'copy' ? 'Copy here' : 'Move here';
+      btn.title = invalid ? 'Choose a different folder' : '';
+    }
+
+    function openDest(mode, sources) {
+      if (!sources || !sources.length || fm.busy) return;
+      fm.dest = { path: '/', entries: [], loading: false, error: '', mode, sources: sources.slice(), seq: 0 };
+      const n = sources.length;
+      $('fmDestTitle').textContent = mode === 'copy' ? 'Copy to folder' : 'Move to folder';
+      $('fmDestSub').textContent = `${n} item${n === 1 ? '' : 's'} — choose a folder on Terabox.`;
+      $('fmDestModal').hidden = false;
+      loadDest(parentPath(sources[0]));
+    }
+
+    function closeDest() {
+      if ($('fmDestModal').hidden) return;
+      $('fmDestModal').hidden = true;
+      fm.dest.seq += 1;
+    }
+
+    async function submitDest() {
+      const d = fm.dest;
+      if (fm.busy || d.loading || d.error || !d.sources.length) return;
+      fm.busy = true;
+      const btn = $('btnFmDestChoose');
+      const verb = d.mode === 'copy' ? 'Copying…' : 'Moving…';
+      btn.disabled = true;
+      btn.innerHTML = `<span class="spinner"></span><span>${verb}</span>`;
+      renderMain();
+      try {
+        const res = await callApi(d.mode === 'copy' ? 'fm_copy' : 'fm_move', d.sources.slice(), d.path);
+        if (!res || !res.ok) {
+          showToast((res && res.error) || 'Terabox could not complete that action.', 'error', 6500);
+          return;
+        }
+        const n = d.sources.length;
+        closeDest();
+        showToast(`${d.mode === 'copy' ? 'Copied' : 'Moved'} ${n} item${n === 1 ? '' : 's'} to ${baseName(d.path)}.`, 'success');
+        await load(fm.path);
+      } catch (err) {
+        showToast(errText(err), 'error', 6500);
+      } finally {
+        fm.busy = false;
+        btn.disabled = false;
+        btn.textContent = d.mode === 'copy' ? 'Copy here' : 'Move here';
+        renderMain();
+        renderDest();
+      }
+    }
+
+    // ------------------------------------------------------------------ new folder dialog
+    function setFolderError(msg) {
+      const el = $('fmFolderError');
+      const input = $('fmFolderName');
+      el.textContent = msg || '';
+      el.hidden = !msg;
+      input.classList.toggle('invalid', !!msg);
+    }
+
+    function openFolderModal(parent, target) {
+      if (fm.busy) return;
+      fm.folderParent = normPath(parent);
+      fm.folderTarget = target === 'dest' ? 'dest' : 'main';
+      $('fmFolderParent').textContent = fm.folderParent;
+      $('fmFolderName').value = '';
+      setFolderError('');
+      $('btnFmFolderCreate').disabled = false;
+      $('btnFmFolderCreate').textContent = 'Create folder';
+      $('fmFolderModal').hidden = false;
+      setTimeout(() => { try { $('fmFolderName').focus(); } catch (e) {} }, 60);
+    }
+
+    function closeFolderModal() {
+      if ($('fmFolderModal').hidden) return;
+      $('fmFolderModal').hidden = true;
+      setFolderError('');
+      $('btnFmFolderCreate').disabled = false;
+      $('btnFmFolderCreate').textContent = 'Create folder';
+      if (fm.folderTarget === 'main' && activeView === 'files') {
+        try { $('btnFmNewFolder').focus(); } catch (e) {}
+      } else {
+        try { $('btnFmDestNewFolder').focus(); } catch (e) {}
+      }
+    }
+
+    async function submitFolder() {
+      const input = $('fmFolderName');
+      const name = String(input.value || '').trim();
+      if (!name) {
+        setFolderError('Enter a folder name first.');
+        try { input.focus(); } catch (e) {}
+        return;
+      }
+      if (/[/\\]/.test(name) || name === '.' || name === '..') {
+        setFolderError('Folder names cannot contain slashes.');
+        try { input.focus(); } catch (e) {}
+        return;
+      }
+      const btn = $('btnFmFolderCreate');
+      if (btn.disabled) return;
+      setFolderError('');
+      btn.disabled = true;
+      btn.textContent = 'Creating…';
+      try {
+        const res = await callApi('fm_mkdir', fm.folderParent, name);
+        if (!res || !res.ok) {
+          setFolderError((res && res.error) || 'Could not create that folder.');
+          return;
+        }
+        closeFolderModal();
+        showToast(`Created folder “${name}” on Terabox.`, 'success');
+        if (fm.folderTarget === 'dest') await loadDest(fm.folderParent);
+        else await load(fm.folderParent);
+      } catch (err) {
+        setFolderError(errText(err));
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Create folder';
+      }
+    }
+
+    // ------------------------------------------------------------------ bindings
+    function bind() {
+      $('tabSync').addEventListener('click', () => setView('sync'));
+      $('tabFiles').addEventListener('click', () => setView('files'));
+
+      $('btnFmRefresh').addEventListener('click', () => load(fm.path));
+      $('btnFmNewFolder').addEventListener('click', () => openFolderModal(fm.path, 'main'));
+      $('btnFmCopy').addEventListener('click', () => openDest('copy', Array.from(fm.selected)));
+      $('btnFmMove').addEventListener('click', () => openDest('move', Array.from(fm.selected)));
+      $('fmFilter').addEventListener('input', (e) => { fm.filter = e.target.value || ''; renderMain(); });
+      $('btnFmOpenBrowser').addEventListener('click', async () => {
+        try { const r = await callApi('open_terabox_path', fm.path); if (r && r.error) showToast(r.error, 'error'); }
+        catch (e) { showToast(errText(e), 'error'); }
+      });
+      for (const id of ['fmPlaceRoot', 'fmPlaceBase', 'fmPlaceMirror']) {
+        $(id).addEventListener('click', (e) => {
+          const p = e.currentTarget.dataset.path;
+          if (p) load(p);
+        });
+      }
+
+      $('fmList').addEventListener('click', (e) => {
+        const row = e.target && e.target.closest ? e.target.closest('.fm-row') : null;
+        if (!row) return;
+        const path = row.dataset.path;
+        const action = e.target.closest('[data-row-action]');
+        if (action) {
+          fm.selected.clear();
+          toggle(path, true);
+          openDest(action.dataset.rowAction, [path]);
+          return;
+        }
+        if (e.target.closest('.fm-check')) return;
+        if (e.ctrlKey || e.metaKey) toggle(path, !fm.selected.has(path));
+        else {
+          const wasOnly = fm.selected.size === 1 && fm.selected.has(path);
+          fm.selected.clear();
+          if (wasOnly) toggle(path, false);
+          else toggle(path, true);
+        }
+        renderMain();
+      });
+      $('fmList').addEventListener('change', (e) => {
+        if (!e.target.classList || !e.target.classList.contains('fm-check')) return;
+        const row = e.target.closest('.fm-row');
+        if (row) { toggle(row.dataset.path, e.target.checked); renderMain(); }
+      });
+      $('fmList').addEventListener('dblclick', (e) => {
+        const row = e.target && e.target.closest ? e.target.closest('.fm-row') : null;
+        if (!row || e.target.closest('.fm-check, .fm-row-btn')) return;
+        if (row.dataset.dir === '1') load(row.dataset.path);
+        else {
+          callApi('open_terabox_path', parentPath(row.dataset.path)).catch(() => {});
+          showToast('Opening this folder on terabox.com…', 'info');
+        }
+      });
+      $('fmList').addEventListener('keydown', (e) => {
+        const row = e.target && e.target.closest ? e.target.closest('.fm-row') : null;
+        if (!row) return;
+        if (e.key === 'Enter') { e.preventDefault(); if (row.dataset.dir === '1') load(row.dataset.path); }
+        else if (e.key === ' ') { e.preventDefault(); toggle(row.dataset.path, !fm.selected.has(row.dataset.path)); renderMain(); }
+      });
+
+      $('fmState').addEventListener('click', (e) => {
+        if (e.target.closest('#btnFmStateConnect')) {
+          callApi('connect_terabox').then(() => {
+            showToast('Opening Chrome — sign in to Terabox to browse your files.', 'info');
+            setTimeout(() => load(fm.path), 4000);
+          }).catch((err) => showToast(errText(err), 'error'));
+        } else if (e.target.closest('#btnFmStateRetry')) load(fm.path);
+        else if (e.target.closest('#btnFmStateNewFolder')) openFolderModal(fm.path, 'main');
+      });
+
+      $('fmDestUp').addEventListener('click', () => loadDest(parentPath(fm.dest.path)));
+      $('btnFmDestNewFolder').addEventListener('click', () => openFolderModal(fm.dest.path, 'dest'));
+      $('btnFmDestClose').addEventListener('click', closeDest);
+      $('btnFmDestCancel').addEventListener('click', closeDest);
+      $('btnFmDestChoose').addEventListener('click', submitDest);
+      $('fmDestModal').addEventListener('mousedown', (e) => { if (e.target === $('fmDestModal')) closeDest(); });
+      $('fmDestList').addEventListener('click', (e) => {
+        if (e.target.closest('#btnFmDestRetry')) { loadDest(fm.dest.path); return; }
+        const row = e.target.closest('.fm-dest-row');
+        if (row) loadDest(row.dataset.path);
+      });
+      $('fmDestList').addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        const row = e.target.closest('.fm-dest-row');
+        if (row) loadDest(row.dataset.path);
+      });
+
+      $('btnFmFolderCreate').addEventListener('click', submitFolder);
+      $('btnFmFolderClose').addEventListener('click', closeFolderModal);
+      $('btnFmFolderCancel').addEventListener('click', closeFolderModal);
+      $('fmFolderModal').addEventListener('mousedown', (e) => { if (e.target === $('fmFolderModal')) closeFolderModal(); });
+      $('fmFolderName').addEventListener('input', () => setFolderError(''));
+      $('fmFolderName').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); submitFolder(); }
+      });
+    }
+
+    return { bind, enter, load, renderMain, places, closeDest, closeFolderModal };
+  })();
+
+  function setView(view) {
+    const files = view === 'files';
+    activeView = files ? 'files' : 'sync';
+    $('content').hidden = files;
+    $('filesView').hidden = !files;
+    $('tabSync').classList.toggle('active', !files);
+    $('tabFiles').classList.toggle('active', files);
+    if (files) {
+      $('tabFiles').setAttribute('aria-current', 'page');
+      $('tabSync').removeAttribute('aria-current');
+      FileManager.enter();
+    } else {
+      $('tabSync').setAttribute('aria-current', 'page');
+      $('tabFiles').removeAttribute('aria-current');
+      render();
+    }
+  }
+
   // ------------------------------------------------------------------ events from Python
   window.__tsEvent = function (type, payload) {
+
     if (type === 'state') {
       if (!payload) return;
       if (!S || (payload.revision || 0) >= (S.revision || 0)) {
@@ -1301,6 +1798,7 @@
     $('btnCloseSession').innerHTML = icon('x');
     $('iconLocal').innerHTML = icon('monitor');
     $('iconRemote').innerHTML = icon('cloud');
+    document.querySelectorAll('[data-icon]').forEach((el) => { el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon)); });
   }
 
   function burstFrom(el, colors, scale) {
@@ -1399,9 +1897,13 @@
       renderLogs(S);
     });
 
+    FileManager.bind();
+
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
-      if (!$('sessionModal').hidden) closeSessionModal();
+      if (!$('fmFolderModal').hidden) FileManager.closeFolderModal();
+      else if (!$('fmDestModal').hidden) FileManager.closeDest();
+      else if (!$('sessionModal').hidden) closeSessionModal();
       else if (!$('settingsModal').hidden) closeSettings();
     });
 
@@ -1576,6 +2078,39 @@
         if (name === 'sign_out') {
           showToast('This is a preview — actions are disabled in demo mode.', 'info');
           return resolve({ ok: true });
+        }
+        if (name === 'fm_list') {
+          const p = normPath(args[0] || '/');
+          const now = Date.now() / 1000;
+          const entries = p === '/'
+            ? [
+                { name: 'TeraboxSync', path: '/TeraboxSync', is_dir: true, size: 0, mtime: now - 86400 },
+                { name: 'Documents', path: '/Documents', is_dir: true, size: 0, mtime: now - 172800 },
+                { name: 'welcome.txt', path: '/welcome.txt', is_dir: false, size: 1240, mtime: now - 7200 },
+              ]
+            : p === '/TeraboxSync'
+              ? [
+                  { name: 'Projects', path: '/TeraboxSync/Projects', is_dir: true, size: 0, mtime: now - 3600 },
+                  { name: 'Archive', path: '/TeraboxSync/Archive', is_dir: true, size: 0, mtime: now - 604800 },
+                  { name: 'notes.md', path: '/TeraboxSync/notes.md', is_dir: false, size: 4820, mtime: now - 180 },
+                ]
+              : [
+                  { name: 'design', path: p + '/design', is_dir: true, size: 0, mtime: now - 1800 },
+                  { name: 'reports', path: p + '/reports', is_dir: true, size: 0, mtime: now - 3600 },
+                  { name: 'roadmap.md', path: p + '/roadmap.md', is_dir: false, size: 8192, mtime: now - 120 },
+                  { name: 'Q3-summary.pdf', path: p + '/Q3-summary.pdf', is_dir: false, size: 241152, mtime: now - 2400 },
+                ];
+          return resolve({ ok: true, path: p, entries });
+        }
+        if (name === 'fm_mkdir') {
+          const parent = normPath(args[0] || '/');
+          const target = (parent === '/' ? '' : parent) + '/' + String(args[1] || 'New folder');
+          showToast('This is a preview — actions are disabled in demo mode.', 'info');
+          return resolve({ ok: false, error: 'Preview only.', path: target });
+        }
+        if (name === 'fm_copy' || name === 'fm_move' || name === 'open_terabox_path') {
+          showToast('This is a preview — actions are disabled in demo mode.', 'info');
+          return resolve({ ok: false, error: 'Preview only.' });
         }
         resolve({ ok: true });
       }, 60);

@@ -184,6 +184,58 @@ class FakeBackend:
                     for f in [f for f in r.files if f.startswith(p + "/")]:
                         del r.files[f]
 
+    def copy_paths(self, remote_paths: list[str], dest: str) -> None:
+        r = self.remote
+        with r.lock:
+            if r.raise_auth:
+                raise AuthExpired("Your Terabox session has expired.")
+            for src in remote_paths:
+                clean = "/" + src.strip("/")
+                if dest == clean or dest.startswith(clean + "/"):
+                    raise TeraboxError("Cannot copy a folder into itself or one of its subfolders.")
+            if dest not in r.dirs:
+                raise TeraboxApiError("The destination folder does not exist on Terabox.", -11)
+            for src in remote_paths:
+                src = "/" + src.strip("/")
+                if src not in r.files and src not in r.dirs:
+                    continue
+                base = src.rsplit("/", 1)[-1]
+                target = ("" if dest == "/" else dest) + "/" + base
+                if src in r.dirs:
+                    for d in [d for d in r.dirs if d == src or d.startswith(src + "/")]:
+                        r.dirs.add(target + d[len(src):])
+                    for f, data in list(r.files.items()):
+                        if f.startswith(src + "/"):
+                            r.files[target + f[len(src):]] = data
+                else:
+                    r.files[target] = r.files[src]
+
+    def move_paths(self, remote_paths: list[str], dest: str) -> None:
+        r = self.remote
+        with r.lock:
+            if r.raise_auth:
+                raise AuthExpired("Your Terabox session has expired.")
+            for src in remote_paths:
+                clean = "/" + src.strip("/")
+                if dest == clean or dest.startswith(clean + "/"):
+                    raise TeraboxError("Cannot move a folder into itself or one of its subfolders.")
+            if dest not in r.dirs:
+                raise TeraboxApiError("The destination folder does not exist on Terabox.", -11)
+            for src in remote_paths:
+                src = "/" + src.strip("/")
+                base = src.rsplit("/", 1)[-1]
+                target = ("" if dest == "/" else dest) + "/" + base
+                if src in r.dirs:
+                    for d in [d for d in r.dirs if d == src or d.startswith(src + "/")]:
+                        r.dirs.discard(d)
+                        r.dirs.add(target + d[len(src):])
+                    for f, data in list(r.files.items()):
+                        if f.startswith(src + "/"):
+                            del r.files[f]
+                            r.files[target + f[len(src):]] = data
+                elif src in r.files:
+                    r.files[target] = r.files.pop(src)
+
     def upload_file(self, local_path, remote_dir: str, progress_cb=None):
         r = self.remote
         local_path = Path(local_path)
@@ -788,6 +840,54 @@ def test_idle_is_event_driven_and_releases_browser(tmp: Path):
         h.engine.notify_fs_change()
         check(h.wait(lambda: h.remote.content(f"{h.remote_root}/b.txt") == b"b", 5), "wakeup event starts the sync promptly")
         check(h.engine._tick() is None, "returns to zero-wakeup idle after sync")
+    finally:
+        h.stop()
+
+
+@test
+def test_file_manager_engine_commands(tmp: Path):
+    h = Harness(tmp / "fm")
+    h.write("a.txt", b"alpha")
+    h.write("sub/b.txt", b"bravo")
+    try:
+        h.start()
+        root = h.remote_root
+
+        listed = h.engine.fm_list("/")
+        check(listed.get("ok"), f"fm_list root: {listed}")
+        check(any(e["name"] == "TeraboxSync" and e["is_dir"] for e in listed["entries"]), f"root entries: {listed['entries']}")
+
+        made = h.engine.fm_mkdir("/", "Archive")
+        check(made.get("ok") and made["path"] == "/Archive", f"fm_mkdir: {made}")
+        check("/Archive" in h.remote.dirs, "Archive created on fake remote")
+
+        copied = h.engine.fm_copy([f"{root}/a.txt"], "/Archive")
+        check(copied.get("ok"), f"fm_copy: {copied}")
+        check(h.remote.content("/Archive/a.txt") == b"alpha" and h.remote.content(f"{root}/a.txt") == b"alpha", "copy keeps source and creates target")
+
+        moved = h.engine.fm_move([f"{root}/sub"], "/Archive")
+        check(moved.get("ok"), f"fm_move: {moved}")
+        check(h.remote.content("/Archive/sub/b.txt") == b"bravo" and f"{root}/sub/b.txt" not in h.remote.files, "folder move relocates contents")
+
+        bad_name = h.engine.fm_mkdir("/", "no/slash")
+        check(not bad_name.get("ok") and "slashes" in bad_name["error"], f"invalid folder name rejected: {bad_name}")
+        bad_dest = h.engine.fm_copy(["/Archive"], "/Archive/inside")
+        check(not bad_dest.get("ok") and "into itself" in bad_dest["error"], f"copy into itself rejected: {bad_dest}")
+        stale = h.engine.fm_list("/DoesNotExist")
+        check(not stale.get("ok"), f"missing folder returns error: {stale}")
+
+        # Interactive calls run on the engine thread even during an active sync.
+        h.write("c.txt", b"charlie")
+        h.engine.notify_fs_change()
+        fm = h.engine.fm_list("/Archive")
+        check(fm.get("ok") and any(e["name"] == "sub" for e in fm["entries"]), f"fm_list responds during sync: {fm}")
+        check(h.wait(lambda: h.remote.content(f"{root}/c.txt") == b"charlie", 10), "sync resumes after file-manager call")
+
+        h.remote.raise_auth = True
+        expired = h.engine.fm_list("/")
+        check(not expired.get("ok") and expired.get("auth"), f"auth expiry surfaced to UI: {expired}")
+        check(not h.engine.connected, "auth expiry disconnects engine")
+        h.remote.raise_auth = False
     finally:
         h.stop()
 

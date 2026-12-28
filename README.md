@@ -46,6 +46,10 @@ dashboard (PHI design language: ink, warm paper, one signal red).
   breather after each batch. Three presets (Gentle, Balanced, Brisk) or custom
   numbers are available in Settings; zero waits are possible if you prefer
   maximum speed.
+- **Terabox Files page** – switch from **Sync** to **Terabox Files** in the top
+  bar to browse your Terabox directories, create folders, and copy or move files
+  and folders to another location. Interactive requests are serialized on the
+  sync worker so browsing stays responsive without colliding with uploads.
 - **Tray app** – closing the window keeps it running in the system tray
   (Open / Pause-Resume / Sync now / Quit). Start with Windows is a toggle.
 

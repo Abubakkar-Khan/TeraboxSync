@@ -938,13 +938,6 @@ class SyncEngine:
                 self.progress["phase"] = "idle"
                 self.progress["current"] = ""
                 self._pass_seq += 1
-            # Headless Chrome holds hundreds of MB while alive; release it when idle.
-            # The signed-in profile stays on disk and is reopened on the next pass.
-            if not self.login_active:
-                try:
-                    self.backend.release_browser()
-                except Exception:
-                    pass
             self._emit_state(force=True)
 
     def _pass(self, verify_remote: bool, trigger: str) -> None:

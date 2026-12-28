@@ -783,12 +783,11 @@ def test_idle_is_event_driven_and_releases_browser(tmp: Path):
     h.write("a.txt", b"a")
     try:
         h.start()
-        check(h.backend.browser_releases >= 1, "browser context released when the pass finished")
         check(h.engine._tick() is None, "no periodic work scheduled while idle")
         h.write("b.txt", b"b")
         h.engine.notify_fs_change()
         check(h.wait(lambda: h.remote.content(f"{h.remote_root}/b.txt") == b"b", 5), "wakeup event starts the sync promptly")
-        check(h.engine._tick() is None and h.backend.browser_releases >= 2, "returns to zero-wakeup idle and releases the browser again")
+        check(h.engine._tick() is None, "returns to zero-wakeup idle after sync")
     finally:
         h.stop()
 

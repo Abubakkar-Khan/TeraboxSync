@@ -104,9 +104,29 @@ def test_api_error_and_auth_expiry():
         raise AssertionError("expected AuthExpired")
 
 
+def test_rename_request_and_validation():
+    c = StubClient([{"errno": 0, "taskid": "task-rename"}])
+    c.rename_path("/Archive/a.txt", "alpha-2.txt")
+    assert len(c.calls) == 1
+    ep, method, params, form = c.calls[0]
+    assert (ep, method) == ("/api/filemanager", "POST")
+    assert params["opera"] == "rename" and params["async"] == "2"
+    assert json.loads(form["filelist"]) == [{"path": "/Archive/a.txt", "newname": "alpha-2.txt"}]
+    assert c.waits == [("task-rename", ["/Archive/a.txt"])]
+
+    for bad in ("", ".", "..", "a/b", "a\\b"):
+        try:
+            c.rename_path("/Archive/a.txt", bad)
+        except TeraboxError:
+            continue
+        raise AssertionError(f"expected rejection for new name {bad!r}")
+    assert len(c.calls) == 1
+
+
 if __name__ == "__main__":
     test_normalize_remote_path()
     test_copy_and_move_requests()
     test_copy_into_self_rejected()
     test_api_error_and_auth_expiry()
-    print("PASS  filemanager_test (4/4)")
+    test_rename_request_and_validation()
+    print("PASS  filemanager_test (5/5)")

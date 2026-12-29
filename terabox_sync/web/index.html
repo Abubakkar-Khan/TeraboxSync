@@ -58,6 +58,7 @@
             <button class="btn btn-primary btn-lg" id="btnPrimary">Sync Now</button>
             <button class="btn btn-ghost btn-lg" id="btnSecondary">Pause</button>
           </div>
+          <button class="btn btn-text btn-small" id="btnCopyErrors" type="button" title="Copy error details (sensitive values removed)" hidden>Copy errors</button>
           <div class="hero-last" id="heroLast"></div>
         </div>
 
@@ -147,7 +148,10 @@
           <section class="card activity-card">
             <div class="card-head">
               <div class="card-title"><span class="activity-title-dot"></span><span>Activity</span></div>
-              <button class="btn btn-text btn-small" id="btnClearLog" title="Clear the activity list">Clear</button>
+              <div class="card-head-actions">
+                <button class="btn btn-text btn-small" id="btnCopyLog" type="button" title="Copy activity (sensitive values removed)">Copy</button>
+                <button class="btn btn-text btn-small" id="btnClearLog" type="button" title="Clear the activity list">Clear</button>
+              </div>
             </div>
             <div class="activity" id="activityList" role="log" aria-live="polite"></div>
           </section>
@@ -168,12 +172,23 @@
 
         <section class="fm-panel">
           <div class="fm-toolbar">
-            <div class="fm-crumbs" id="fmCrumbs" aria-label="Current folder path"></div>
-            <div class="fm-tools">
+            <div class="fm-nav-row">
+              <div class="fm-nav">
+                <button class="icon-btn icon-btn-small" id="btnFmBack" type="button" data-icon="chevronLeft" title="Back (Alt+Left)" aria-label="Back"></button>
+                <button class="icon-btn icon-btn-small" id="btnFmForward" type="button" data-icon="chevronRight" title="Forward (Alt+Right)" aria-label="Forward"></button>
+                <button class="icon-btn icon-btn-small" id="btnFmUp" type="button" data-icon="arrowUp" title="Up one folder" aria-label="Up one folder"></button>
+              </div>
+              <div class="fm-crumbs" id="fmCrumbs" aria-label="Current folder path"></div>
+              <button class="icon-btn icon-btn-small" id="btnFmRefresh" type="button" data-icon="refresh" title="Refresh folder" aria-label="Refresh folder"></button>
+            </div>
+            <div class="fm-actions-row fm-tools">
               <button class="btn btn-secondary btn-small" id="btnFmNewFolder" type="button" data-icon="folderPlus"><span>New folder</span></button>
               <button class="btn btn-ghost btn-small" id="btnFmCopy" type="button" data-icon="copy" disabled><span>Copy</span></button>
+              <button class="btn btn-ghost btn-small" id="btnFmCut" type="button" data-icon="scissors" disabled><span>Cut</span></button>
+              <button class="btn btn-ghost btn-small" id="btnFmPaste" type="button" data-icon="clipboard" disabled><span>Paste</span></button>
               <button class="btn btn-ghost btn-small" id="btnFmMove" type="button" data-icon="move" disabled><span>Move</span></button>
-              <button class="icon-btn icon-btn-small" id="btnFmRefresh" type="button" data-icon="refresh" title="Refresh folder" aria-label="Refresh folder"></button>
+              <button class="btn btn-ghost btn-small" id="btnFmRename" type="button" data-icon="pencil" disabled><span>Rename</span></button>
+              <button class="btn btn-ghost btn-small danger-text" id="btnFmDelete" type="button" data-icon="trash" disabled><span>Delete</span></button>
             </div>
           </div>
 
@@ -482,6 +497,50 @@
         <div class="spacer"></div>
         <button class="btn btn-ghost" id="btnFmFolderCancel" type="button">Cancel</button>
         <button class="btn btn-primary" id="btnFmFolderCreate" type="button">Create folder</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Rename dialog -->
+  <div class="modal-backdrop" id="fmRenameModal" hidden>
+    <div class="modal modal-session" role="dialog" aria-modal="true" aria-labelledby="fmRenameTitle">
+      <div class="modal-head">
+        <div>
+          <div class="modal-title" id="fmRenameTitle">Rename on Terabox</div>
+          <div class="modal-sub" id="fmRenameSub">Enter a new name.</div>
+        </div>
+        <button class="icon-btn" id="btnFmRenameClose" type="button" data-icon="x" aria-label="Close rename dialog"></button>
+      </div>
+      <div class="modal-body">
+        <label class="field-label" for="fmRenameInput">New name</label>
+        <input id="fmRenameInput" class="fm-folder-input" type="text" spellcheck="false" autocomplete="off">
+        <div class="session-error" id="fmRenameError" role="alert" hidden></div>
+      </div>
+      <div class="modal-foot">
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" id="btnFmRenameCancel" type="button">Cancel</button>
+        <button class="btn btn-primary" id="btnFmRenameConfirm" type="button">Rename</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete confirmation -->
+  <div class="modal-backdrop" id="fmDeleteModal" hidden>
+    <div class="modal modal-session" role="dialog" aria-modal="true" aria-labelledby="fmDeleteTitle">
+      <div class="modal-head">
+        <div>
+          <div class="modal-title" id="fmDeleteTitle">Delete from Terabox?</div>
+          <div class="modal-sub" id="fmDeleteSub">Items move to the Terabox recycle bin.</div>
+        </div>
+        <button class="icon-btn" id="btnFmDeleteClose" type="button" data-icon="x" aria-label="Close delete dialog"></button>
+      </div>
+      <div class="modal-body">
+        <div class="fm-delete-list" id="fmDeleteList"></div>
+      </div>
+      <div class="modal-foot">
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" id="btnFmDeleteCancel" type="button">Cancel</button>
+        <button class="btn btn-primary danger-btn" id="btnFmDeleteConfirm" type="button">Delete</button>
       </div>
     </div>
   </div>

@@ -5,6 +5,7 @@ Run:  python tests/mock_sync_test.py
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -19,7 +20,15 @@ sys.path.insert(0, str(ROOT))
 from terabox_sync.config import Config  # noqa: E402
 from terabox_sync.engine import SyncEngine, scan_local  # noqa: E402
 from terabox_sync.state import SyncState  # noqa: E402
-from terabox_sync.terabox import AuthExpired, RemoteEntry, RemoteNotFound, TeraboxApiError, TeraboxError  # noqa: E402
+from terabox_sync.terabox import (  # noqa: E402
+    AuthExpired,
+    RemoteEntry,
+    RemoteNotFound,
+    TeraboxApiError,
+    TeraboxError,
+    TeraboxNetworkError,
+    redact_sensitive,
+)
 
 
 # --------------------------------------------------------------------------- fakes
@@ -33,7 +42,18 @@ class FakeRemote:
         self.list_calls: list[str] = []
         self.fail_upload_names: set[str] = set()
         self.fail_delete_paths: set[str] = set()
+        self.copy_calls: list[list[str]] = []
+        self.move_calls: list[list[str]] = []
+        self.rename_calls: list[tuple[str, str]] = []
         self.raise_auth = False
+        self.raise_network = False
+        self.network_error = "Network error: getaddrinfo ENOTFOUND www.terabox.com; cookie: ndus=SECRET_NDUS_VALUE_123; csrftoken=TOPSECRET456"
+
+    def check_failure(self) -> None:
+        if self.raise_network:
+            raise TeraboxNetworkError(self.network_error)
+        if self.raise_auth:
+            raise AuthExpired("Your Terabox session has expired.")
 
     # helpers used by tests
     def add_dir(self, path: str) -> None:
@@ -82,7 +102,11 @@ class FakeBackend:
     def has_saved_session(self) -> bool:
         return self.valid_session
 
-    def ensure_connected(self) -> bool:
+    def ensure_connected(self):
+        if self.remote.raise_network:
+            return None
+        if self.remote.raise_auth:
+            return False
         return self.valid_session
 
     def login(self, cancel_event, timeout_s=None) -> bool:
@@ -124,8 +148,7 @@ class FakeBackend:
     def list_dir(self, remote_path: str):
         r = self.remote
         with r.lock:
-            if r.raise_auth:
-                raise AuthExpired("Your Terabox session has expired.")
+            r.check_failure()
             r.list_calls.append(remote_path)
             if remote_path not in r.dirs:
                 raise RemoteNotFound("Folder not found", -9)
@@ -153,8 +176,7 @@ class FakeBackend:
     def mkdir(self, remote_path: str) -> None:
         r = self.remote
         with r.lock:
-            if r.raise_auth:
-                raise AuthExpired("Your Terabox session has expired.")
+            r.check_failure()
             path = "/" + remote_path.strip("/")
             if path in r.dirs:
                 raise TeraboxApiError("A file or folder with that name already exists on Terabox.", -8)
@@ -168,8 +190,7 @@ class FakeBackend:
     def delete_paths(self, remote_paths: list[str]) -> None:
         r = self.remote
         with r.lock:
-            if r.raise_auth:
-                raise AuthExpired("Your Terabox session has expired.")
+            r.check_failure()
             r.delete_calls.append(list(remote_paths))
             for p in remote_paths:
                 p = "/" + p.strip("/")
@@ -187,8 +208,8 @@ class FakeBackend:
     def copy_paths(self, remote_paths: list[str], dest: str) -> None:
         r = self.remote
         with r.lock:
-            if r.raise_auth:
-                raise AuthExpired("Your Terabox session has expired.")
+            r.check_failure()
+            r.copy_calls.append(list(remote_paths))
             for src in remote_paths:
                 clean = "/" + src.strip("/")
                 if dest == clean or dest.startswith(clean + "/"):
@@ -213,8 +234,8 @@ class FakeBackend:
     def move_paths(self, remote_paths: list[str], dest: str) -> None:
         r = self.remote
         with r.lock:
-            if r.raise_auth:
-                raise AuthExpired("Your Terabox session has expired.")
+            r.check_failure()
+            r.move_calls.append(list(remote_paths))
             for src in remote_paths:
                 clean = "/" + src.strip("/")
                 if dest == clean or dest.startswith(clean + "/"):
@@ -236,6 +257,23 @@ class FakeBackend:
                 elif src in r.files:
                     r.files[target] = r.files.pop(src)
 
+    def rename_path(self, remote_path: str, new_name: str) -> None:
+        r = self.remote
+        with r.lock:
+            r.check_failure()
+            src = "/" + remote_path.strip("/")
+            target = (src.rsplit("/", 1)[0] if "/" in src.rstrip("/") else "") + "/" + new_name
+            r.rename_calls.append((src, new_name))
+            if src in r.files:
+                r.files[target] = r.files.pop(src)
+            elif src in r.dirs:
+                for d in [d for d in r.dirs if d == src or d.startswith(src + "/")]:
+                    r.dirs.discard(d)
+                    r.dirs.add(target + d[len(src):])
+                for f, data in list(r.files.items()):
+                    if f.startswith(src + "/"):
+                        r.files[target + f[len(src):]] = r.files.pop(f)
+
     def upload_file(self, local_path, remote_dir: str, progress_cb=None):
         r = self.remote
         local_path = Path(local_path)
@@ -243,8 +281,7 @@ class FakeBackend:
         if name in r.fail_upload_names:
             raise TeraboxError(f"Simulated upload failure for {name}")
         with r.lock:
-            if r.raise_auth:
-                raise AuthExpired("Your Terabox session has expired.")
+            r.check_failure()
             if remote_dir not in r.dirs:
                 raise TeraboxApiError("The parent folder does not exist on Terabox.", -11)
             target = remote_dir.rstrip("/") + "/" + name
@@ -869,6 +906,14 @@ def test_file_manager_engine_commands(tmp: Path):
         check(moved.get("ok"), f"fm_move: {moved}")
         check(h.remote.content("/Archive/sub/b.txt") == b"bravo" and f"{root}/sub/b.txt" not in h.remote.files, "folder move relocates contents")
 
+        renamed = h.engine.fm_rename("/Archive/a.txt", "alpha-2.txt")
+        check(renamed.get("ok"), f"fm_rename: {renamed}")
+        check(h.remote.content("/Archive/alpha-2.txt") == b"alpha" and "/Archive/a.txt" not in h.remote.files, "rename preserves content")
+
+        deleted = h.engine.fm_delete(["/Archive/alpha-2.txt"])
+        check(deleted.get("ok"), f"fm_delete: {deleted}")
+        check("/Archive/alpha-2.txt" not in h.remote.files, "delete removes the item")
+
         bad_name = h.engine.fm_mkdir("/", "no/slash")
         check(not bad_name.get("ok") and "slashes" in bad_name["error"], f"invalid folder name rejected: {bad_name}")
         bad_dest = h.engine.fm_copy(["/Archive"], "/Archive/inside")
@@ -890,6 +935,46 @@ def test_file_manager_engine_commands(tmp: Path):
         h.remote.raise_auth = False
     finally:
         h.stop()
+
+
+@test
+def test_offline_keeps_session_and_redacts_errors(tmp: Path):
+    h = Harness(tmp / "offline")
+    h.write("a.txt", b"alpha")
+    try:
+        h.start()
+        check(h.wait(lambda: h.remote.content(f"{h.remote_root}/a.txt") == b"alpha", 5), "initial sync succeeds")
+
+        h.remote.raise_network = True
+        offline = h.engine.fm_list("/")
+        check(not offline.get("ok") and offline.get("offline"), f"network failure reported as offline: {offline}")
+        check(h.engine.connected, "network error does not disconnect the saved session")
+        snap = h.engine.snapshot()
+        check(snap["stats"]["last_result"] == "offline", f"offline state recorded: {snap['stats']}")
+        check(snap["connection"]["has_saved_session"], "saved session marker intact")
+        blob = json.dumps(snap, ensure_ascii=False)
+        check("SECRET_NDUS_VALUE_123" not in blob and "ndus=" not in blob and "TOPSECRET456" not in blob,
+              "cookies and tokens are redacted from engine state and logs")
+
+        # A manual sync attempt while offline also keeps the session.
+        h.engine.request_sync_now()
+        time.sleep(0.4)
+        check(h.engine.connected, "offline sync pass does not disconnect the saved session")
+
+        h.remote.raise_network = False
+        h.engine.request_sync_now()
+        check(h.wait(lambda: h.engine.snapshot()["stats"]["last_result"] == "ok", 5), "sync recovers once online")
+        check(h.engine.connected, "session still connected after recovery")
+    finally:
+        h.stop()
+
+
+@test
+def test_redact_sensitive(tmp: Path):
+    raw = "Error invoking Python: getaddrinfo ENOTFOUND www.terabox.com\nCookie: ndus=abcDEF123; csrftoken=xyz789; lang=en\nndus=secondTOKEN"
+    clean = redact_sensitive(raw)
+    check("abcDEF123" not in clean and "xyz789" not in clean and "secondTOKEN" not in clean, f"secrets stripped: {clean}")
+    check("cookie: <redacted>" in clean and "ndus=<redacted>" in clean, f"redaction markers present: {clean}")
 
 
 # --------------------------------------------------------------------------- runner

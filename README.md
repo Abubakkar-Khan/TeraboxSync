@@ -25,8 +25,12 @@ dashboard (PHI design language: ink, warm paper, one signal red).
 - **Resumable** – sync bookkeeping is stored in SQLite, so interruptions,
   failures and restarts pick up where they left off. Failed uploads retry
   automatically with backoff.
-- **Session handling** – if the Terabox login expires, syncing pauses and the
-  app asks you to reconnect with one click.
+- **Session handling** – if the Terabox login truly expires, syncing pauses and
+  the app asks you to reconnect with one click. Temporary network problems
+  (offline, DNS, timeouts) are *not* treated as a logged-out session: your
+  sign-in is kept and the app retries automatically. A local copy of the `ndus`
+  cookie is kept in `%LOCALAPPDATA%\TeraboxSync\session_key.json` so a damaged
+  browser profile can be restored without signing in again.
 - **Sign in normally, at your own pace** – *Connect Terabox* opens an ordinary
   Chrome window (no automation flags), so Google, email or phone sign-in works
   just like your everyday browser. The app waits for you to finish (30 minutes
@@ -47,9 +51,16 @@ dashboard (PHI design language: ink, warm paper, one signal red).
   numbers are available in Settings; zero waits are possible if you prefer
   maximum speed.
 - **Terabox Files page** – switch from **Sync** to **Terabox Files** in the top
-  bar to browse your Terabox directories, create folders, and copy or move files
-  and folders to another location. Interactive requests are serialized on the
-  sync worker so browsing stays responsive without colliding with uploads.
+  bar for a full file-system view of your Terabox drive: double-click or press
+  Enter to open folders, Back/Forward/Up navigation, multi-select with Ctrl/Shift
+  or Ctrl+A, Copy / Cut / Paste (Ctrl+C / Ctrl+X / Ctrl+V), Rename (F2) and
+  Delete (Del), plus a folder filter and new-folder creation. Interactive
+  requests are serialized on the sync worker so browsing stays responsive
+  without colliding with uploads.
+- **Copyable errors and activity** – use **Copy errors** in the attention banner
+  or **Copy activity** above the Activity list (and the **Copy** button on error
+  toasts) to paste redacted diagnostics into a message. Cookies, `ndus` values
+  and tokens are always stripped before anything reaches the clipboard or log.
 - **Tray app** – closing the window keeps it running in the system tray
   (Open / Pause-Resume / Sync now / Quit). Start with Windows is a toggle.
 
@@ -201,7 +212,9 @@ terabox_sync/
   tray.py         System tray icon + menu (pystray)
   web/            Dashboard UI (index.html, style.css, app.js, fonts.css – vanilla HTML/CSS/JS, fonts embedded for file:// previews)
 tests/
-  mock_sync_test.py   Engine tests against an in-memory fake Terabox (13 scenarios, incl. pace presets/bounds, pacing gaps/breaks/pause, login wait and session-key sign-in)
+  mock_sync_test.py   Engine tests against an in-memory fake Terabox (17 scenarios, incl. pace presets/bounds, pacing gaps/breaks/pause, login wait, session-key sign-in, offline retention and redaction)
+  filemanager_test.py Request-shape tests for Terabox copy/move/rename API calls
+  session_test.py     Session backup, restore and offline key-import retention tests
   ui_bridge_test.py   Real UI driven against a mocked pywebview bridge (headless Chrome)
   screenshot_ui.py    Renders UI states in demo mode to inspect/ui_<mode>.png
   app_smoke_test.py   Starts the real desktop window, checks the rendered UI, close-to-tray and clean quit
@@ -211,6 +224,8 @@ Tests:
 
 ```powershell
 python tests/mock_sync_test.py
+python tests/filemanager_test.py
+python tests/session_test.py
 python tests/ui_bridge_test.py
 python tests/app_smoke_test.py
 python tests/screenshot_ui.py          # optional: UI lock-screen previews (?demo=...)
@@ -227,8 +242,13 @@ The UI files can be previewed in any browser with `index.html?demo=insync`
   Chrome (or Edge) directly — a plain browser window with a local DevTools port,
   no Playwright automation switches — and attaches over CDP only to notice when
   the Terabox session goes live. Afterwards the same profile is driven headless
-  by Playwright. The manual session key path writes the pasted cookies into that
-  same profile and verifies them through the same page bootstrap token check.
+  by Playwright. Session checks distinguish a genuine auth expiry from a
+  network failure, so offline periods keep the cookies intact and retry
+  automatically; a local-only `session_key.json` backup can restore the `ndus`
+  cookie if the profile is ever cleared. The manual session key path writes the
+  pasted cookies into that same profile and verifies them through the same page
+  bootstrap token check, restoring the previous cookies if verification fails
+  for a network reason.
 - **Pacing:** every remote action passes through an interruptible pacer: a
   random gap before each upload, a short gap before folder creation, deletes and
   replacements, and a longer random break after each batch. Waits are sliced

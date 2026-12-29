@@ -28,6 +28,12 @@
     copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
     move: '<path d="M5 9l-3 3 3 3"/><path d="M2 12h14"/><path d="M19 9l3 3-3 3"/><path d="M22 12H8"/>',
     search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+    chevronLeft: '<path d="m15 18-6-6 6-6"/>',
+    chevronRight: '<path d="m9 18 6-6-6-6"/>',
+    arrowUp: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+    scissors: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" x2="8.12" y1="4" y2="15.88"/><line x1="14.47" x2="20" y1="14.48" y2="20"/><line x1="8.12" x2="12" y1="8.12" y2="12"/>',
+    clipboard: '<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
+    pencil: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
   };
 
   const $ = (id) => document.getElementById(id);
@@ -113,6 +119,61 @@
     let m = (err && err.message) ? err.message : String(err);
     m = m.replace(/^Error invoking Python:\s*/i, '').replace(/^Error:\s*/i, '');
     return m || 'Something went wrong.';
+  }
+
+  // Mirror the Python redactor: copied text must never contain a cookie/token.
+  function redactText(value) {
+    return String(value == null ? '' : value)
+      .replace(/\bcookie[ \t]*:[ \t]*[^\r\n"']{1,4000}/gi, 'cookie: <redacted>')
+      .replace(/\b(ndus|bdusstoken|bdstoken|csrftoken|stoken|ptoken|bduss|jstoken|ndut_fmt|afuserid)=[^\s;,'")]+/gi, '$1=<redacted>');
+  }
+
+  async function copyToClipboard(text) {
+    const clean = redactText(text).trim();
+    if (!clean) return false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(clean);
+        return true;
+      }
+    } catch (e) {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = clean;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (ok) return true;
+    } catch (e) {}
+    try {
+      const res = await callApi('copy_text', clean);
+      return !!(res && res.ok);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async function copyActivity() {
+    const logs = ((S && S.logs) || []).filter((l) => l.id > logClearSeq);
+    if (!logs.length) { showToast('There is no activity to copy yet.', 'info'); return; }
+    const lines = logs.slice().reverse().map((l) => `[${fmtTime(l.ts)}] ${(l.level || 'info').toUpperCase()}: ${l.message || ''}`);
+    const ok = await copyToClipboard(lines.join('\n'));
+    showToast(ok ? `Copied ${lines.length} activity entries (sensitive values removed).` : 'Could not copy to the clipboard.', ok ? 'success' : 'error');
+  }
+
+  async function copyErrors() {
+    const logs = ((S && S.logs) || []).filter((l) => l.id > logClearSeq && (l.level === 'error' || l.level === 'warn'));
+    const lastError = S && S.stats && S.stats.last_error;
+    const lines = [];
+    if (lastError) lines.push(`Status: ${lastError}`);
+    for (const l of logs.slice().reverse()) lines.push(`[${fmtTime(l.ts)}] ${(l.level || 'warn').toUpperCase()}: ${l.message || ''}`);
+    if (!lines.length) { showToast('There are no errors to copy.', 'info'); return; }
+    const ok = await copyToClipboard(lines.join('\n'));
+    showToast(ok ? 'Copied error details (sensitive values removed).' : 'Could not copy to the clipboard.', ok ? 'success' : 'error');
   }
 
   async function callApi(name, ...args) {
@@ -400,6 +461,7 @@
     else if (paused && busy) mode = 'pausing';
     else if (paused) mode = 'paused';
     else if (busy) mode = 'syncing';
+    else if (stats.last_result === 'offline') mode = 'offline';
     else if (stats.last_result === 'partial' || stats.last_result === 'error' || stats.last_result === 'auth') mode = 'attention';
     else if (stats.last_result === 'ok') mode = 'in_sync';
     else mode = 'ready';
@@ -507,6 +569,14 @@
         v.progress = pv;
         break;
       }
+      case 'offline':
+        v.eyebrow = 'WAITING FOR INTERNET';
+        v.title = 'Terabox is temporarily unreachable';
+        v.sub = 'Your sign-in is still saved on this PC. Sync will resume automatically once the connection is back.';
+        v.primary = btn('Retry now', 'sync_now');
+        v.secondary = btn('Pause', 'pause', { variant: 'ghost' });
+        v.tone = 'warn';
+        break;
       case 'attention':
         v.eyebrow = 'NEEDS ATTENTION';
         v.title = 'Some items couldn’t be synced';
@@ -639,6 +709,7 @@
     else if (conn.connected) {
       if (sync.busy && !sync.paused) { cls = 'busy'; text = 'Syncing…'; }
       else if (sync.paused) { cls = 'warn'; text = 'Paused'; }
+      else if (st.stats && st.stats.last_result === 'offline') { cls = 'warn'; text = 'Reconnecting…'; }
       else { cls = 'ok'; text = 'Connected'; }
     }
     pill.className = `pill${cls ? ' ' + cls : ''}`;
@@ -691,6 +762,10 @@
 
     applyButton($('btnPrimary'), v.primary);
     applyButton($('btnSecondary'), v.secondary);
+
+    const hasErrors = (st.logs || []).some((l) => l.id > logClearSeq && (l.level === 'error' || l.level === 'warn'))
+      || (!!(st.stats && st.stats.last_error) && (v.mode === 'attention' || v.mode === 'offline'));
+    $('btnCopyErrors').hidden = !hasErrors;
 
     const last = $('heroLast');
     last.innerHTML = v.last ? `${icon('clock')}<span>${esc(v.last)}</span>` : '';
@@ -852,7 +927,8 @@
     const el = document.createElement('div');
     el.className = `toast ${kind}`;
     const ic = kind === 'success' ? 'checkCircle' : kind === 'error' ? 'alertCircle' : kind === 'warn' ? 'alertTriangle' : 'info';
-    el.innerHTML = `<div class="t-icon">${icon(ic)}</div><div class="t-msg">${esc(message)}</div><button class="t-close" aria-label="Dismiss">${icon('x')}</button>`;
+    const canCopy = kind === 'error' || kind === 'warn';
+    el.innerHTML = `<div class="t-icon">${icon(ic)}</div><div class="t-msg">${esc(message)}</div>${canCopy ? '<button class="t-copy" type="button" title="Copy details (sensitive values removed)">' + icon('copy') + '<span>Copy</span></button>' : ''}<button class="t-close" aria-label="Dismiss">${icon('x')}</button>`;
     let removed = false;
     const remove = () => {
       if (removed) return;
@@ -860,6 +936,14 @@
       el.classList.add('out');
       setTimeout(() => el.remove(), 260);
     };
+    const copyBtn = el.querySelector('.t-copy');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', async () => {
+        const ok = await copyToClipboard(message);
+        copyBtn.querySelector('span').textContent = ok ? 'Copied' : 'Copy failed';
+        setTimeout(() => { if (copyBtn.isConnected) copyBtn.querySelector('span').textContent = 'Copy'; }, 1200);
+      });
+    }
     el.querySelector('.t-close').addEventListener('click', remove);
     stack.appendChild(el);
     while (stack.children.length > 4) stack.firstElementChild.remove();
@@ -1319,15 +1403,20 @@
       path: '/',
       entries: [],
       selected: new Set(),
+      lastSelected: '',
       loading: false,
       error: '',
       notConnected: false,
       filter: '',
       busy: false,
       loadSeq: 0,
+      history: [],
+      historyIndex: -1,
+      clipboard: null, // { mode: 'copy'|'cut', paths: [], base: '' }
       dest: { path: '/', entries: [], loading: false, error: '', mode: 'copy', sources: [], seq: 0 },
       folderParent: '/',
       folderTarget: 'main',
+      renamePath: '',
     };
 
     function places() {
@@ -1372,21 +1461,29 @@
       return fm.entries.filter((e) => String(e.name || '').toLowerCase().includes(q));
     }
 
+    function clipLabel() {
+      const c = fm.clipboard;
+      if (!c || !c.paths.length) return '';
+      const n = c.paths.length;
+      return `${c.mode === 'cut' ? 'Cut' : 'Copied'} ${n} item${n === 1 ? '' : 's'}`;
+    }
+
     function enter() {
       places();
       if (!fm.initialized) {
         fm.initialized = true;
-        fm.path = (S && S.setup && S.setup.remote_root) || '/';
-        load(fm.path);
+        const start = (S && S.setup && S.setup.remote_root) || '/';
+        load(start, { push: true });
       } else {
         renderMain();
       }
     }
 
-    async function load(path) {
+    async function load(path, opts = {}) {
       const token = ++fm.loadSeq;
       fm.path = normPath(path);
       fm.selected.clear();
+      fm.lastSelected = '';
       fm.loading = true;
       fm.error = '';
       fm.notConnected = false;
@@ -1399,7 +1496,18 @@
           fm.notConnected = !!(res && res.auth);
           fm.error = (res && res.error) || 'Could not load this folder.';
         } else {
+          fm.path = normPath(res.path || fm.path);
           fm.entries = sortEntries(Array.isArray(res.entries) ? res.entries : []);
+          if (opts.push !== false && !opts.fromHistory) {
+            fm.history = fm.history.slice(0, fm.historyIndex + 1);
+            if (fm.history[fm.historyIndex] !== fm.path) {
+              fm.history.push(fm.path);
+              fm.historyIndex = fm.history.length - 1;
+            }
+          } else if (opts.fromHistory && fm.history.length === 0) {
+            fm.history = [fm.path];
+            fm.historyIndex = 0;
+          }
         }
       } catch (err) {
         if (token !== fm.loadSeq) return;
@@ -1410,7 +1518,22 @@
       renderMain();
     }
 
-    function renderMain() {
+    function goBack() {
+      if (fm.historyIndex <= 0 || fm.loading) return;
+      fm.historyIndex -= 1;
+      load(fm.history[fm.historyIndex], { fromHistory: true, push: false });
+    }
+    function goForward() {
+      if (fm.historyIndex >= fm.history.length - 1 || fm.loading) return;
+      fm.historyIndex += 1;
+      load(fm.history[fm.historyIndex], { fromHistory: true, push: false });
+    }
+    function goUp() {
+      if (fm.path === '/' || fm.loading) return;
+      load(parentPath(fm.path));
+    }
+
+    function renderTools() {
       if (!activeView || activeView !== 'files') return;
       places();
       crumbs(fm.path, $('fmCrumbs'), (p) => load(p));
@@ -1418,22 +1541,51 @@
       $('fmFilter').value = fm.filter;
 
       const count = fm.selected.size;
-      const copyBtn = $('btnFmCopy');
-      const moveBtn = $('btnFmMove');
-      copyBtn.disabled = !count || fm.busy || fm.loading || !!fm.error;
-      moveBtn.disabled = !count || fm.busy || fm.loading || !!fm.error;
-      copyBtn.innerHTML = `${icon('copy')}<span>${count ? `Copy (${count})` : 'Copy'}</span>`;
-      moveBtn.innerHTML = `${icon('move')}<span>${count ? `Move (${count})` : 'Move'}</span>`;
+      const canAct = count > 0 && !fm.busy && !fm.loading && !fm.error;
+      const setTool = (id, ico, label, disabled) => {
+        const el = $(id);
+        el.disabled = disabled;
+        el.innerHTML = `${icon(ico)}<span>${label}</span>`;
+      };
+      setTool('btnFmCopy', 'copy', count ? `Copy (${count})` : 'Copy', !canAct);
+      setTool('btnFmCut', 'scissors', count ? `Cut (${count})` : 'Cut', !canAct);
+      setTool('btnFmMove', 'move', count ? `Move (${count})` : 'Move', !canAct);
+      setTool('btnFmRename', 'pencil', 'Rename', count !== 1 || !canAct);
+      setTool('btnFmDelete', 'trash', count ? `Delete (${count})` : 'Delete', !canAct);
+      setTool('btnFmPaste', 'clipboard', fm.clipboard ? `Paste (${fm.clipboard.paths.length})` : 'Paste', !fm.clipboard || fm.busy || fm.loading || !!fm.error);
+      $('btnFmPaste').title = fm.clipboard ? `${clipLabel()} — paste into ${fm.path} (Ctrl+V)` : 'Copy or cut items first';
       $('btnFmNewFolder').disabled = fm.busy || fm.notConnected;
       $('btnFmRefresh').disabled = fm.busy || fm.loading;
+      $('btnFmBack').disabled = fm.historyIndex <= 0 || fm.loading || fm.busy;
+      $('btnFmForward').disabled = fm.historyIndex >= fm.history.length - 1 || fm.loading || fm.busy;
+      $('btnFmUp').disabled = fm.path === '/' || fm.loading || fm.busy;
 
       const dirs = fm.entries.filter((e) => e.is_dir).length;
       const files = fm.entries.length - dirs;
       let summary = `${dirs} folder${dirs === 1 ? '' : 's'} · ${files} file${files === 1 ? '' : 's'}`;
       if (fm.loading) summary = 'Loading folder…';
       else if (count) summary += ` · <b>${count} selected</b>`;
+      const clip = clipLabel();
+      if (clip) summary += `<span class="fm-clip">${esc(clip)} · Ctrl+V to paste</span>`;
       $('fmSummary').innerHTML = summary;
+    }
 
+    function renderSelection() {
+      renderTools();
+      const list = $('fmList');
+      if (list.hidden) return;
+      for (const row of list.querySelectorAll('.fm-row')) {
+        const sel = fm.selected.has(row.dataset.path);
+        row.classList.toggle('selected', sel);
+        row.setAttribute('aria-selected', sel ? 'true' : 'false');
+        const check = row.querySelector('.fm-check');
+        if (check) check.checked = sel;
+      }
+    }
+
+    function renderMain() {
+      if (!activeView || activeView !== 'files') return;
+      renderTools();
       const list = $('fmList');
       const state = $('fmState');
       if (fm.loading) {
@@ -1475,7 +1627,10 @@
           <span class="fm-mtime">${fmtDate(e.mtime)}</span>
           <span class="fm-row-actions">
             <button class="fm-row-btn" type="button" data-row-action="copy" title="Copy this item">Copy</button>
+            <button class="fm-row-btn" type="button" data-row-action="cut" title="Cut this item">Cut</button>
             <button class="fm-row-btn" type="button" data-row-action="move" title="Move this item">Move</button>
+            <button class="fm-row-btn" type="button" data-row-action="rename" title="Rename this item">Rename</button>
+            <button class="fm-row-btn" type="button" data-row-action="delete" title="Delete this item">Delete</button>
           </span>
         </div>`;
       }).join('');
@@ -1484,6 +1639,164 @@
     function toggle(path, on) {
       if (on) fm.selected.add(path);
       else fm.selected.delete(path);
+      fm.lastSelected = path;
+    }
+
+    // ------------------------------------------------------------------ clipboard / paste
+    function setClipboard(mode, paths) {
+      const clean = (paths || []).filter(Boolean).map(normPath);
+      if (!clean.length) return;
+      fm.clipboard = { mode, paths: clean, base: fm.path };
+      showToast(`${mode === 'cut' ? 'Cut' : 'Copied'} ${clean.length} item${clean.length === 1 ? '' : 's'} — press Ctrl+V to paste.`, 'info', 2600);
+      renderMain();
+    }
+
+    async function pasteClipboard() {
+      const clip = fm.clipboard;
+      if (!clip || !clip.paths.length || fm.busy || fm.loading || fm.error) return;
+      fm.busy = true;
+      renderMain();
+      try {
+        const api = clip.mode === 'cut' ? 'fm_move' : 'fm_copy';
+        const res = await callApi(api, clip.paths.slice(), fm.path);
+        if (!res || !res.ok) {
+          showToast((res && res.error) || 'Terabox could not complete that action.', 'error', 6500);
+          return;
+        }
+        const n = clip.paths.length;
+        if (clip.mode === 'cut') fm.clipboard = null;
+        showToast(`${clip.mode === 'cut' ? 'Moved' : 'Copied'} ${n} item${n === 1 ? '' : 's'} here.`, 'success');
+        await load(fm.path, { push: false });
+      } catch (err) {
+        showToast(errText(err), 'error', 6500);
+      } finally {
+        fm.busy = false;
+        renderMain();
+      }
+    }
+
+    // ------------------------------------------------------------------ rename
+    function setRenameError(msg) {
+      const el = $('fmRenameError');
+      const input = $('fmRenameInput');
+      el.textContent = msg || '';
+      el.hidden = !msg;
+      input.classList.toggle('invalid', !!msg);
+    }
+
+    function openRenameModal(path) {
+      if (fm.busy || !path) return;
+      fm.renamePath = normPath(path);
+      $('fmRenameSub').textContent = `In ${parentPath(fm.renamePath)}`;
+      const current = baseName(fm.renamePath);
+      $('fmRenameInput').value = current;
+      setRenameError('');
+      $('btnFmRenameConfirm').disabled = false;
+      $('btnFmRenameConfirm').textContent = 'Rename';
+      $('fmRenameModal').hidden = false;
+      setTimeout(() => { try { const el = $('fmRenameInput'); el.focus(); el.select(); } catch (e) {} }, 60);
+    }
+
+    function closeRenameModal() {
+      if ($('fmRenameModal').hidden) return;
+      $('fmRenameModal').hidden = true;
+      setRenameError('');
+      try { $('fmList').focus(); } catch (e) {}
+    }
+
+    async function submitRename() {
+      const input = $('fmRenameInput');
+      const name = String(input.value || '').trim();
+      if (!name || /[/\\]/.test(name) || name === '.' || name === '..') {
+        setRenameError('Enter a valid name without slashes.');
+        try { input.focus(); } catch (e) {}
+        return;
+      }
+      if (name === baseName(fm.renamePath)) { closeRenameModal(); return; }
+      const btn = $('btnFmRenameConfirm');
+      if (btn.disabled) return;
+      setRenameError('');
+      btn.disabled = true;
+      btn.textContent = 'Renaming…';
+      fm.busy = true;
+      renderMain();
+      try {
+        const res = await callApi('fm_rename', fm.renamePath, name);
+        if (!res || !res.ok) {
+          setRenameError((res && res.error) || 'Could not rename that item.');
+          return;
+        }
+        const renamed = parentPath(fm.renamePath) + '/' + name;
+        if (fm.clipboard) {
+          fm.clipboard.paths = fm.clipboard.paths.map((p) => (p === fm.renamePath ? renamed : p));
+        }
+        fm.selected.clear();
+        fm.selected.add(renamed);
+        closeRenameModal();
+        showToast(`Renamed to “${name}”.`, 'success');
+        await load(fm.path, { push: false });
+      } catch (err) {
+        setRenameError(errText(err));
+      } finally {
+        fm.busy = false;
+        btn.disabled = false;
+        btn.textContent = 'Rename';
+        renderMain();
+      }
+    }
+
+    // ------------------------------------------------------------------ delete
+    function openDeleteModal(paths) {
+      const clean = (paths || []).filter(Boolean).map(normPath).filter((p) => p !== '/');
+      if (!clean.length || fm.busy) return;
+      const n = clean.length;
+      $('fmDeleteSub').textContent = n === 1
+        ? 'This item moves to the Terabox recycle bin. You can restore it there.'
+        : `These ${n} items move to the Terabox recycle bin. You can restore them there.`;
+      $('fmDeleteList').innerHTML = clean.map((p) => `<div class="fm-delete-item">${esc(p)}</div>`).join('');
+      $('btnFmDeleteConfirm').disabled = false;
+      $('btnFmDeleteConfirm').textContent = n === 1 ? 'Delete' : `Delete ${n} items`;
+      $('fmDeleteModal').hidden = false;
+    }
+
+    function closeDeleteModal() {
+      if ($('fmDeleteModal').hidden) return;
+      $('fmDeleteModal').hidden = true;
+      try { $('fmList').focus(); } catch (e) {}
+    }
+
+    async function submitDelete() {
+      const btn = $('btnFmDeleteConfirm');
+      if (btn.disabled) return;
+      const paths = Array.from($('fmDeleteList').children).map((el) => el.textContent);
+      if (!paths.length) return;
+      btn.disabled = true;
+      btn.textContent = 'Deleting…';
+      fm.busy = true;
+      renderMain();
+      try {
+        const res = await callApi('fm_delete', paths);
+        if (!res || !res.ok) {
+          showToast((res && res.error) || 'Terabox could not delete those items.', 'error', 6500);
+          return;
+        }
+        const removed = new Set(paths);
+        if (fm.clipboard) {
+          fm.clipboard.paths = fm.clipboard.paths.filter((p) => !removed.has(p));
+          if (!fm.clipboard.paths.length) fm.clipboard = null;
+        }
+        for (const p of removed) fm.selected.delete(p);
+        closeDeleteModal();
+        showToast(`Deleted ${paths.length} item${paths.length === 1 ? '' : 's'} on Terabox.`, 'success');
+        await load(fm.path, { push: false });
+      } catch (err) {
+        showToast(errText(err), 'error', 6500);
+      } finally {
+        fm.busy = false;
+        btn.disabled = false;
+        btn.textContent = 'Delete';
+        renderMain();
+      }
     }
 
     // ------------------------------------------------------------------ destination picker
@@ -1659,10 +1972,17 @@
       $('tabSync').addEventListener('click', () => setView('sync'));
       $('tabFiles').addEventListener('click', () => setView('files'));
 
-      $('btnFmRefresh').addEventListener('click', () => load(fm.path));
+      $('btnFmBack').addEventListener('click', goBack);
+      $('btnFmForward').addEventListener('click', goForward);
+      $('btnFmUp').addEventListener('click', goUp);
+      $('btnFmRefresh').addEventListener('click', () => load(fm.path, { push: false }));
       $('btnFmNewFolder').addEventListener('click', () => openFolderModal(fm.path, 'main'));
       $('btnFmCopy').addEventListener('click', () => openDest('copy', Array.from(fm.selected)));
+      $('btnFmCut').addEventListener('click', () => setClipboard('cut', Array.from(fm.selected)));
+      $('btnFmPaste').addEventListener('click', pasteClipboard);
       $('btnFmMove').addEventListener('click', () => openDest('move', Array.from(fm.selected)));
+      $('btnFmRename').addEventListener('click', () => { if (fm.selected.size === 1) openRenameModal(Array.from(fm.selected)[0]); });
+      $('btnFmDelete').addEventListener('click', () => openDeleteModal(Array.from(fm.selected)));
       $('fmFilter').addEventListener('input', (e) => { fm.filter = e.target.value || ''; renderMain(); });
       $('btnFmOpenBrowser').addEventListener('click', async () => {
         try { const r = await callApi('open_terabox_path', fm.path); if (r && r.error) showToast(r.error, 'error'); }
@@ -1681,12 +2001,33 @@
         const path = row.dataset.path;
         const action = e.target.closest('[data-row-action]');
         if (action) {
+          const act = action.dataset.rowAction;
           fm.selected.clear();
           toggle(path, true);
-          openDest(action.dataset.rowAction, [path]);
+          if (act === 'copy' || act === 'cut') setClipboard(act, [path]);
+          else if (act === 'move') openDest('move', [path]);
+          else if (act === 'rename') openRenameModal(path);
+          else if (act === 'delete') openDeleteModal([path]);
+          renderSelection();
           return;
         }
         if (e.target.closest('.fm-check')) return;
+        const rows = visibleEntries();
+        const idx = rows.findIndex((x) => (x.path || (fm.path === '/' ? '/' + x.name : fm.path + '/' + x.name)) === path);
+        if (e.shiftKey && fm.lastSelected && idx >= 0) {
+          const anchor = rows.findIndex((x) => (x.path || (fm.path === '/' ? '/' + x.name : fm.path + '/' + x.name)) === fm.lastSelected);
+          if (anchor >= 0) {
+            fm.selected.clear();
+            const from = Math.min(anchor, idx);
+            const to = Math.max(anchor, idx);
+            for (let i = from; i <= to; i++) {
+              const p = rows[i].path || (fm.path === '/' ? '/' + rows[i].name : fm.path + '/' + rows[i].name);
+              fm.selected.add(p);
+            }
+            renderSelection();
+            return;
+          }
+        }
         if (e.ctrlKey || e.metaKey) toggle(path, !fm.selected.has(path));
         else {
           const wasOnly = fm.selected.size === 1 && fm.selected.has(path);
@@ -1694,12 +2035,12 @@
           if (wasOnly) toggle(path, false);
           else toggle(path, true);
         }
-        renderMain();
+        renderSelection();
       });
       $('fmList').addEventListener('change', (e) => {
         if (!e.target.classList || !e.target.classList.contains('fm-check')) return;
         const row = e.target.closest('.fm-row');
-        if (row) { toggle(row.dataset.path, e.target.checked); renderMain(); }
+        if (row) { toggle(row.dataset.path, e.target.checked); renderSelection(); }
       });
       $('fmList').addEventListener('dblclick', (e) => {
         const row = e.target && e.target.closest ? e.target.closest('.fm-row') : null;
@@ -1714,7 +2055,14 @@
         const row = e.target && e.target.closest ? e.target.closest('.fm-row') : null;
         if (!row) return;
         if (e.key === 'Enter') { e.preventDefault(); if (row.dataset.dir === '1') load(row.dataset.path); }
-        else if (e.key === ' ') { e.preventDefault(); toggle(row.dataset.path, !fm.selected.has(row.dataset.path)); renderMain(); }
+        else if (e.key === ' ') { e.preventDefault(); toggle(row.dataset.path, !fm.selected.has(row.dataset.path)); renderSelection(); }
+        else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          const rows = Array.from($('fmList').querySelectorAll('.fm-row'));
+          const i = rows.indexOf(row);
+          const next = rows[e.key === 'ArrowDown' ? Math.min(rows.length - 1, i + 1) : Math.max(0, i - 1)];
+          if (next) next.focus();
+        }
       });
 
       $('fmState').addEventListener('click', (e) => {
@@ -1752,9 +2100,50 @@
       $('fmFolderName').addEventListener('keydown', (e) => {
         if (e.key === 'Enter') { e.preventDefault(); submitFolder(); }
       });
+
+      $('btnFmRenameConfirm').addEventListener('click', submitRename);
+      $('btnFmRenameClose').addEventListener('click', closeRenameModal);
+      $('btnFmRenameCancel').addEventListener('click', closeRenameModal);
+      $('fmRenameModal').addEventListener('mousedown', (e) => { if (e.target === $('fmRenameModal')) closeRenameModal(); });
+      $('fmRenameInput').addEventListener('input', () => setRenameError(''));
+      $('fmRenameInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); submitRename(); }
+      });
+
+      $('btnFmDeleteConfirm').addEventListener('click', submitDelete);
+      $('btnFmDeleteClose').addEventListener('click', closeDeleteModal);
+      $('btnFmDeleteCancel').addEventListener('click', closeDeleteModal);
+      $('fmDeleteModal').addEventListener('mousedown', (e) => { if (e.target === $('fmDeleteModal')) closeDeleteModal(); });
+
+      // File-manager keyboard shortcuts (only while the Files page is frontmost).
+      document.addEventListener('keydown', (e) => {
+        if (activeView !== 'files' || fm.busy) return;
+        if (document.querySelector('.modal-backdrop:not([hidden])')) return;
+        const tag = (e.target && e.target.tagName || '').toLowerCase();
+        const typing = tag === 'input' || tag === 'textarea' || (e.target && e.target.isContentEditable);
+        const mod = e.ctrlKey || e.metaKey;
+        if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); goBack(); return; }
+        if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); goForward(); return; }
+        if (typing) return;
+        const k = String(e.key || '').toLowerCase();
+        if (mod && k === 'c') { e.preventDefault(); setClipboard('copy', Array.from(fm.selected)); }
+        else if (mod && k === 'x') { e.preventDefault(); setClipboard('cut', Array.from(fm.selected)); }
+        else if (mod && k === 'v') { e.preventDefault(); pasteClipboard(); }
+        else if (mod && k === 'a') {
+          e.preventDefault();
+          fm.selected = new Set(visibleEntries().map((x) => x.path || (fm.path === '/' ? '/' + x.name : fm.path + '/' + x.name)));
+          renderSelection();
+        } else if (e.key === 'Delete') {
+          if (fm.selected.size) { e.preventDefault(); openDeleteModal(Array.from(fm.selected)); }
+        } else if (e.key === 'F2') {
+          if (fm.selected.size === 1) { e.preventDefault(); openRenameModal(Array.from(fm.selected)[0]); }
+        } else if (e.key === 'Backspace' && fm.path !== '/') {
+          e.preventDefault(); goUp();
+        }
+      });
     }
 
-    return { bind, enter, load, renderMain, places, closeDest, closeFolderModal };
+    return { bind, enter, load, renderMain, places, closeDest, closeFolderModal, closeRenameModal, closeDeleteModal };
   })();
 
   function setView(view) {
@@ -1890,6 +2279,8 @@
       try { const r = await callApi('open_logs_folder'); if (r && r.error) showToast(r.error, 'error'); }
       catch (e) { showToast(errText(e), 'error'); }
     });
+    $('btnCopyLog').addEventListener('click', copyActivity);
+    $('btnCopyErrors').addEventListener('click', copyErrors);
     $('btnClearLog').addEventListener('click', () => {
       if (!S || !S.logs || !S.logs.length) return;
       logClearSeq = S.logs[S.logs.length - 1].id || Date.now();
@@ -1901,7 +2292,9 @@
 
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
-      if (!$('fmFolderModal').hidden) FileManager.closeFolderModal();
+      if (!$('fmDeleteModal').hidden) FileManager.closeDeleteModal();
+      else if (!$('fmRenameModal').hidden) FileManager.closeRenameModal();
+      else if (!$('fmFolderModal').hidden) FileManager.closeFolderModal();
       else if (!$('fmDestModal').hidden) FileManager.closeDest();
       else if (!$('sessionModal').hidden) closeSessionModal();
       else if (!$('settingsModal').hidden) closeSettings();
@@ -2108,7 +2501,7 @@
           showToast('This is a preview — actions are disabled in demo mode.', 'info');
           return resolve({ ok: false, error: 'Preview only.', path: target });
         }
-        if (name === 'fm_copy' || name === 'fm_move' || name === 'open_terabox_path') {
+        if (name === 'fm_copy' || name === 'fm_move' || name === 'fm_delete' || name === 'fm_rename' || name === 'open_terabox_path') {
           showToast('This is a preview — actions are disabled in demo mode.', 'info');
           return resolve({ ok: false, error: 'Preview only.' });
         }

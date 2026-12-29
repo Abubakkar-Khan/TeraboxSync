@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import json
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -481,6 +482,178 @@ def main() -> int:
         page.click("#tabSync")
         page.wait_for_timeout(150)
         expect(page.locator("#content").is_visible() and not page.locator("#filesView").is_visible(), "sync view restored")
+
+        # 16. Copy activity and errors (redacted), including the toast copy button
+        page.evaluate("""() => {
+          window.__clipboard = '';
+          Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: t => { window.__clipboard = t; return Promise.resolve(); } }
+          });
+          window.__api_responses.copy_text = t => { window.__clipboard = t; return { ok: true }; };
+        }""")
+        log_id = int(time.time() * 1000) + 10000
+        leaky = with_folder(
+            revision=13,
+            connection={"connected": True, "has_saved_session": True},
+            stats={"last_result": "attention", "last_error": "Failed with ndus=LEAK_ME_TOKEN"},
+            logs=[
+                {"id": log_id + 1, "ts": 1700000000, "level": "info", "message": "Folder selected. ndus=SECRET_NDUS_123"},
+                {"id": log_id + 2, "ts": 1700000010, "level": "warn", "message": "Cookie: ndus=SECRET_NDUS_123; csrftoken=TOP_SECRET_CSRF"},
+                {"id": log_id + 3, "ts": 1700000020, "level": "error", "message": "Request failed: - 'cookie: ndus=ANOTHER_SECRET'"},
+            ],
+        )
+        page.evaluate("window.__api_responses.get_state = s => s", leaky)
+        push(leaky)
+        expect(page.locator("#btnCopyErrors").is_visible(), "Copy errors button appears when errors exist")
+        page.click("#btnCopyErrors")
+        page.wait_for_timeout(150)
+        copied = page.evaluate("window.__clipboard")
+        expect("Copied error details" in text("#toastStack"), "copy-errors toast shown")
+        expect("cookie: <redacted>" in copied and "ndus=<redacted>" in copied, f"error copy redacts cookie lines: {copied!r}")
+        expect("SECRET_NDUS_123" not in copied and "TOP_SECRET_CSRF" not in copied and "ANOTHER_SECRET" not in copied and "LEAK_ME_TOKEN" not in copied,
+               f"no raw secrets in copied errors: {copied!r}")
+        expect("Status: Failed with ndus=<redacted>" in copied, f"last_error included and redacted: {copied!r}")
+
+        page.click("#btnCopyLog")
+        page.wait_for_timeout(150)
+        activity = page.evaluate("window.__clipboard")
+        expect("Folder selected." in activity and "Request failed" in activity, f"activity copy contains log entries: {activity!r}")
+        expect("SECRET_NDUS_123" not in activity and "TOP_SECRET_CSRF" not in activity and "ANOTHER_SECRET" not in activity,
+               f"activity copy redacts secrets: {activity!r}")
+
+        # Toast copy affordance for an error toast.
+        page.evaluate("""() => {
+          window.__clipboard = '';
+          window.__api_responses.open_logs_folder = () => ({ ok: false, error: 'Could not open logs: Cookie: ndus=TOAST_SECRET' });
+        }""")
+        page.click("#btnLogs")
+        page.wait_for_timeout(150)
+        expect(page.locator(".toast.error .t-copy").count() >= 1, "error toast has a Copy button")
+        page.locator(".toast.error .t-copy").first.click()
+        page.wait_for_timeout(150)
+        toast_copied = page.evaluate("window.__clipboard")
+        expect("TOAST_SECRET" not in toast_copied and "cookie: <redacted>" in toast_copied,
+               f"toast copy uses redacted text: {toast_copied!r}")
+
+        # Python bridge fallback when browser clipboard API is unavailable.
+        page.evaluate("""() => {
+          window.__clipboard = '';
+          Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+          document.execCommand = () => false;
+        }""")
+        before_fallback = len(calls("copy_text"))
+        page.click("#btnCopyLog")
+        page.wait_for_timeout(150)
+        fallback = calls("copy_text")
+        expect(len(fallback) == before_fallback + 1 and "ndus=<redacted>" in fallback[-1][1] and "SECRET_NDUS_123" not in fallback[-1][1],
+               f"copy_text bridge receives redacted activity: {fallback}")
+
+        # 17. Full file-system behavior in Terabox Files
+        s = with_folder(revision=14, connection={"connected": True, "has_saved_session": True},
+                        stats={"last_result": "ok", "last_error": ""}, logs=[])
+        page.evaluate("window.__api_responses.get_state = s => s", s)
+        push(s)
+        page.evaluate("""() => {
+          window.__api_responses.fm_rename = (path, name) => ({ ok: true, path });
+          window.__api_responses.fm_delete = paths => ({ ok: true });
+        }""")
+        page.click("#tabFiles")
+        page.wait_for_timeout(200)
+        page.click("#fmPlaceRoot")
+        page.wait_for_timeout(150)
+        expect(page.locator("#btnFmUp").is_disabled() and page.locator("#btnFmForward").is_disabled(),
+               "Up and Forward disabled at root")
+
+        # Double-click opens a folder; Back / Forward / Up navigate history.
+        page.locator("#fmList .fm-row").nth(0).dblclick()
+        page.wait_for_timeout(150)
+        expect(text("#fmFootPath") == "/Archive", f"double-click opens folder: {text('#fmFootPath')!r}")
+        expect(not page.locator("#btnFmBack").is_disabled() and text("#fmSummary") == "0 folders · 0 files", "history and empty folder shown")
+        page.click("#btnFmBack")
+        page.wait_for_timeout(150)
+        expect(text("#fmFootPath") == "/" and page.locator("#fmList .fm-row").count() == 3, "Back returns to root")
+        expect(not page.locator("#btnFmForward").is_disabled(), "Forward enabled after Back")
+        page.click("#btnFmForward")
+        page.wait_for_timeout(150)
+        expect(text("#fmFootPath") == "/Archive", "Forward goes into folder again")
+        page.click("#btnFmUp")
+        page.wait_for_timeout(150)
+        expect(text("#fmFootPath") == "/", "Up goes to parent folder")
+
+        # Multi-select via Ctrl and Shift, Ctrl+A, and Copy/Paste with Ctrl+C / Ctrl+V.
+        page.locator("#fmList .fm-row").nth(0).click()
+        page.locator("#fmList .fm-row").nth(2).click(modifiers=["Control"])
+        page.wait_for_timeout(100)
+        expect(text("#btnFmCopy") == "Copy (2)" and text("#btnFmCut") == "Cut (2)", f"Ctrl multi-select: {text('#btnFmCopy')!r}")
+        page.locator("#fmList .fm-row").nth(1).click(modifiers=["Shift"])
+        page.wait_for_timeout(100)
+        expect(text("#btnFmDelete") == "Delete (2)", f"Shift range selection: {text('#btnFmDelete')!r}")
+        page.keyboard.press("Control+a")
+        page.wait_for_timeout(100)
+        expect(text("#btnFmCopy") == "Copy (3)", f"Ctrl+A selects all: {text('#btnFmCopy')!r}")
+
+        page.locator("#fmList .fm-row").nth(1).click()
+        page.keyboard.press("Control+c")
+        page.wait_for_timeout(100)
+        expect(text("#btnFmPaste") == "Paste (1)" and "Copied 1 item" in text("#fmSummary"), "Ctrl+C fills clipboard")
+        page.locator("#fmList .fm-row").nth(0).dblclick()
+        page.wait_for_timeout(150)
+        page.keyboard.press("Control+v")
+        page.wait_for_timeout(200)
+        fm_copy2 = calls("fm_copy")
+        expect(len(fm_copy2) == 2 and fm_copy2[-1][1] == ["/TeraboxSync"] and fm_copy2[-1][2] == "/Archive",
+               f"Ctrl+V copies into current folder: {fm_copy2}")
+
+        # Cut + Paste moves the item and clears the clipboard.
+        page.click("#btnFmBack")
+        page.wait_for_timeout(150)
+        page.locator("#fmList .fm-row").nth(2).click()
+        page.keyboard.press("Control+x")
+        page.wait_for_timeout(100)
+        expect(text("#btnFmCut") == "Cut (1)" and "Cut 1 item" in text("#fmSummary"), f"Ctrl+X marks clipboard as cut: {text('#fmSummary')!r}")
+        page.locator("#fmList .fm-row").nth(0).dblclick()
+        page.wait_for_timeout(150)
+        page.keyboard.press("Control+v")
+        page.wait_for_timeout(200)
+        fm_move2 = calls("fm_move")
+        expect(len(fm_move2) == 2 and fm_move2[-1][1] == ["/welcome.txt"] and fm_move2[-1][2] == "/Archive",
+               f"Ctrl+V after cut moves item: {fm_move2}")
+        expect(text("#btnFmPaste") == "Paste" and page.locator("#btnFmPaste").is_disabled(), "cut clipboard cleared after paste")
+
+        # Rename via row action, then Delete via keyboard.
+        page.click("#btnFmBack")
+        page.wait_for_timeout(150)
+        page.locator("#fmList .fm-row").nth(0).click()
+        page.wait_for_timeout(100)
+        expect(text("#btnFmRename") == "Rename" and not page.locator("#btnFmRename").is_disabled(), "Rename enabled for one selection")
+        page.click("#btnFmRename")
+        page.wait_for_timeout(120)
+        expect(page.locator("#fmRenameModal").is_visible() and text("#fmRenameSub") == "In /", "rename modal shows parent")
+        expect(page.input_value("#fmRenameInput") == "Archive", "rename input prefilled")
+        page.fill("#fmRenameInput", "Vault")
+        page.click("#btnFmRenameConfirm")
+        page.wait_for_timeout(200)
+        fm_rename = calls("fm_rename")
+        expect(len(fm_rename) == 1 and fm_rename[0][1] == "/Archive" and fm_rename[0][2] == "Vault", f"fm_rename payload: {fm_rename}")
+        expect(not page.locator("#fmRenameModal").is_visible(), "rename modal closed")
+
+        page.locator("#fmList .fm-row").nth(2).click()
+        page.keyboard.press("Delete")
+        page.wait_for_timeout(120)
+        expect(page.locator("#fmDeleteModal").is_visible() and "/welcome.txt" in text("#fmDeleteList"), "Delete key opens confirmation")
+        page.click("#btnFmDeleteCancel")
+        page.wait_for_timeout(100)
+        expect(not page.locator("#fmDeleteModal").is_visible(), "delete modal cancels cleanly")
+        page.keyboard.press("Delete")
+        page.wait_for_timeout(120)
+        page.click("#btnFmDeleteConfirm")
+        page.wait_for_timeout(200)
+        fm_delete = calls("fm_delete")
+        expect(len(fm_delete) == 1 and fm_delete[0][1] == ["/welcome.txt"], f"fm_delete payload: {fm_delete}")
+        expect(not page.locator("#fmDeleteModal").is_visible(), "delete modal closed")
+        page.click("#tabSync")
+        page.wait_for_timeout(120)
 
         for c in console:
             problems.append("console: " + c)

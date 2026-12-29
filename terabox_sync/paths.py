@@ -38,6 +38,11 @@ def browser_profile_dir() -> Path:
     return d
 
 
+def session_backup_path() -> Path:
+    """Local-only backup of the signed-in Terabox cookies (never shared or committed)."""
+    return app_data_dir() / "session_key.json"
+
+
 def resource_path(*parts: str) -> Path:
     """Return the path of a bundled resource (works frozen with PyInstaller)."""
     if getattr(sys, "frozen", False):

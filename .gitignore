@@ -28,6 +28,7 @@ inspect_site.py
 *.tmp
 browser_profile/
 session.json
+session_key.json
 config.json
 .env
 

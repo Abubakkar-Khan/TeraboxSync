@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 import threading
@@ -25,6 +26,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Optional
+
+from .paths import session_backup_path
 
 BASE_URL = "https://www.terabox.com"
 MAIN_URL = BASE_URL + "/main?category=all"
@@ -56,13 +59,21 @@ ERRNO_TEXT = {
 
 class TeraboxError(Exception):
     def __init__(self, message: str, code: Optional[int] = None):
-        super().__init__(message)
-        self.message = message
+        clean = redact_sensitive(message)
+        super().__init__(clean)
+        self.message = clean
         self.code = code
 
 
 class AuthExpired(TeraboxError):
     """The stored Terabox session is missing or has expired."""
+
+
+class TeraboxNetworkError(TeraboxError):
+    """Terabox could not be reached (offline, DNS, timeout, dropped connection).
+
+    Unlike :class:`AuthExpired`, this never means the saved session is gone.
+    """
 
 
 class SessionKeyError(TeraboxError):
@@ -85,6 +96,19 @@ class RemoteEntry:
     size: int = 0
     mtime: int = 0
     fs_id: int = 0
+
+
+_COOKIE_ANY_RE = re.compile(r"(?i)\bcookie[ \t]*:[ \t]*[^\r\n\"']{1,4000}")
+_SECRET_PAIR_RE = re.compile(
+    r"(?i)\b(ndus|bdusstoken|bdstoken|csrftoken|stoken|ptoken|bduss|jstoken|ndut_fmt|afuserid)="
+    r"[^\s;,'\"\)]+"
+)
+
+
+def redact_sensitive(text: str) -> str:
+    """Strip session cookies/tokens from error text before logging or copying it."""
+    out = _COOKIE_ANY_RE.sub("cookie: <redacted>", str(text or ""))
+    return _SECRET_PAIR_RE.sub(r"\1=<redacted>", out)
 
 
 def _errno(data: dict) -> int:
@@ -376,6 +400,7 @@ class TeraboxClient:
                 if block_assets:
                     ctx.route("**/*", self._route_handler)
                 self._page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                self._save_session_backup()
                 return
             except Exception as exc:  # try next browser
                 last_error = exc
@@ -446,12 +471,78 @@ class TeraboxClient:
                 pass
             self._page = pages[0] if pages else self._ctx.new_page()
 
-    def _wait_for_app(self, page, timeout_ms: int = 35000) -> str:
+    def _save_session_backup(self) -> None:
+        """Keep a local-only copy of the Terabox auth cookies for error recovery."""
+        ctx = self._ctx
+        if ctx is None:
+            return
+        try:
+            cookies = [
+                {k: c[k] for k in ("name", "value", "domain", "path", "secure", "httpOnly", "sameSite", "expires") if k in c}
+                for c in ctx.cookies()
+                if "terabox.com" in str(c.get("domain") or "").lower()
+            ]
+            if not any(str(c.get("name", "")).lower() == "ndus" for c in cookies):
+                return
+            path = session_backup_path()
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(cookies, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, path)
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+        except Exception:
+            pass
+
+    def _session_backup_cookies(self) -> list[dict]:
+        try:
+            path = session_backup_path()
+            if not path.exists():
+                return []
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return [c for c in data if isinstance(c, dict) and c.get("name") and c.get("value") is not None]
+        except Exception:
+            return []
+
+    def _restore_session_backup(self) -> bool:
+        """Re-apply the saved cookies if the browser profile lost them (never on a simple outage)."""
+        cookies = self._session_backup_cookies()
+        if not cookies:
+            return False
+        try:
+            self.close()
+            self._launch(headless=self._want_headless(), block_assets=False)
+            self._ctx.clear_cookies()
+            self._ctx.add_cookies(cookies)
+            self._ensure_main()
+            return True
+        except AuthExpired:
+            return False
+        # TeraboxNetworkError propagates: being offline is not a lost session.
+
+    @staticmethod
+    def _is_network_exc(exc: Exception) -> bool:
+        text = str(exc or "").lower()
+        hints = (
+            "enotfound", "getaddrinfo", "err_name_not_resolved", "err_internet_disconnected",
+            "err_connection_", "err_tunnel_", "err_proxy_", "err_address_unreachable",
+            "err_empty_response", "timeout", "timed out", "net::", "econnreset", "econnrefused",
+            "connection closed", "socket hang up", "dns",
+        )
+        return any(h in text for h in hints)
+
+    def _wait_for_app(self, page, timeout_ms: int = 20000) -> str:
         deadline = time.time() + timeout_ms / 1000.0
         last_url = ""
         while time.time() < deadline:
-            if page.is_closed():
-                raise AuthExpired("The Terabox browser window was closed.")
+            try:
+                if page.is_closed():
+                    raise TeraboxNetworkError("The Terabox browser closed unexpectedly. It will reopen automatically.")
+            except TeraboxNetworkError:
+                raise
+            except Exception:
+                raise TeraboxNetworkError("The Terabox browser closed unexpectedly. It will reopen automatically.")
             try:
                 last_url = page.url
             except Exception:
@@ -470,9 +561,10 @@ class TeraboxClient:
                 page.wait_for_timeout(350)
             except Exception:
                 time.sleep(0.35)
-        if "/login" in last_url:
+        if "/login" in last_url or "/passport" in last_url:
             raise AuthExpired("You are not signed in to Terabox.")
-        raise AuthExpired("Terabox did not finish loading your session. Please reconnect.")
+        # A page-load timeout (DNS failure, no internet, slow CDN) is NOT a lost session.
+        raise TeraboxNetworkError("Terabox did not finish loading. Check your internet connection — your sign-in is still saved.")
 
     def _ensure_main(self):
         self._ensure_ready()
@@ -492,20 +584,42 @@ class TeraboxClient:
                 self._bdstoken = token
                 return page
         try:
-            page.goto(MAIN_URL, wait_until="domcontentloaded", timeout=45000)
+            page.goto(MAIN_URL, wait_until="domcontentloaded", timeout=20000)
         except Exception as exc:
-            if page.is_closed():
-                raise TeraboxError("The Terabox browser window was closed.") from exc
+            if self._is_network_exc(exc):
+                raise TeraboxNetworkError(
+                    "Terabox could not be reached. Check your internet connection — your sign-in is still saved."
+                ) from exc
+            try:
+                if page.is_closed():
+                    raise TeraboxNetworkError("The Terabox browser closed unexpectedly. It will reopen automatically.") from exc
+            except TeraboxNetworkError:
+                raise
+            except Exception:
+                pass
             # A slow page can still finish booting; _wait_for_app will decide.
         self._wait_for_app(page)
         return page
 
-    def check_session(self) -> bool:
-        """Return True when the saved browser profile is signed in to Terabox."""
+    def check_session(self) -> Optional[bool]:
+        """Return True=signed in, False=definitely logged out, None=Terabox unreachable."""
         try:
             self._ensure_main()
+            self._save_session_backup()
             return True
+        except TeraboxNetworkError:
+            return None
         except AuthExpired:
+            # Profile cookies can be cleared by a crash or a failed sign-in attempt;
+            # restore the local backup once before declaring the session expired.
+            try:
+                if self._restore_session_backup():
+                    self._save_session_backup()
+                    return True
+            except TeraboxNetworkError:
+                return None
+            except Exception:
+                pass
             return False
 
     def import_session(self, text: str) -> bool:
@@ -514,47 +628,66 @@ class TeraboxClient:
         This is the last-resort sign-in for when the sign-in window cannot be
         completed. The cookies are written into the app's private browser
         profile and then verified against Terabox before success is reported.
-        Raises :class:`SessionKeyError` with a plain-English reason on failure.
+        If the key is rejected or Terabox is unreachable, the previous saved
+        session is restored untouched.
         """
         cookies = parse_session_key(text)
-        self.close()
         try:
-            self._launch(headless=self._want_headless(), block_assets=False)
+            self._ensure_ready()
         except Exception as exc:
             raise SessionKeyError(f"Could not start Chrome to check the session key: {exc}") from exc
         ctx = self._ctx
         page = self._page
         if ctx is None or page is None:
-            self.close()
             raise SessionKeyError("Chrome could not open a tab to check the session key.")
+        previous: list[dict] = []
         try:
+            previous = list(ctx.cookies())
+        except Exception:
+            pass
+        if not previous:
+            previous = self._session_backup_cookies()
+
+        def restore_previous() -> None:
             try:
                 ctx.clear_cookies()
+                if previous:
+                    ctx.add_cookies(previous)
             except Exception:
                 pass
+
+        try:
+            ctx.clear_cookies()
+            ctx.add_cookies(cookies)
+        except Exception as exc:
+            restore_previous()
+            raise SessionKeyError(f"Chrome could not store that session key: {exc}") from exc
+        self._bdstoken = ""
+        try:
             try:
-                ctx.add_cookies(cookies)
+                page.goto(MAIN_URL, wait_until="domcontentloaded", timeout=20000)
             except Exception as exc:
-                raise SessionKeyError(f"Chrome could not store that session key: {exc}") from exc
-            try:
-                self._ensure_main()
-            except AuthExpired as exc:
-                try:
-                    ctx.clear_cookies()
-                except Exception:
-                    pass
-                raise SessionKeyError(
-                    "Terabox did not accept that session key. It may have expired or been copied "
-                    "incompletely. Sign in at terabox.com in your normal browser, copy a fresh "
-                    "`ndus` cookie, and try again."
-                ) from exc
-            return True
-        except Exception:
-            try:
-                self.close()
-            except Exception:
-                pass
+                if self._is_network_exc(exc):
+                    raise TeraboxNetworkError(
+                        "Terabox could not be reached, so the key could not be checked. "
+                        "Check your internet connection — your existing sign-in is still saved."
+                    ) from exc
+            self._wait_for_app(page)
+        except TeraboxNetworkError:
+            restore_previous()
             raise
+        except AuthExpired as exc:
+            restore_previous()
+            raise SessionKeyError(
+                "Terabox did not accept that session key. It may have expired or been copied "
+                "incompletely. Sign in at terabox.com in your normal browser, copy a fresh "
+                "`ndus` cookie, and try again."
+            ) from exc
+        except Exception:
+            restore_previous()
+            raise
+        self._save_session_backup()
+        return True
 
     def login_interactive(self, cancel_event, timeout_s: Optional[int] = None) -> bool:
         """Open a real, visible Chrome window so the user can sign in at their own pace.
@@ -810,9 +943,12 @@ class TeraboxClient:
             status = resp.status
             text = resp.text()
         except Exception as exc:
-            # Browser may have been closed while idle; drop the context so the next call relaunches it.
-            self.close()
-            raise TeraboxError(f"Network error while talking to Terabox. Please try again. ({exc})") from exc
+            # Keep the browser context and its cookies intact; the engine will retry
+            # automatically once connectivity returns. Never log raw cookie headers.
+            raise TeraboxNetworkError(
+                "Network error while talking to Terabox. Check your internet connection — "
+                f"your sign-in is still saved. ({redact_sensitive(exc)})"
+            ) from exc
         if status in (401, 403):
             raise AuthExpired("Your Terabox session has expired. Please reconnect your account.")
         try:
@@ -967,6 +1103,26 @@ class TeraboxClient:
     def move_paths(self, remote_paths: list[str], dest: str) -> None:
         """Move remote files/folders into ``dest``."""
         self._filemanager_batch("move", remote_paths, dest)
+
+    def rename_path(self, remote_path: str, new_name: str) -> None:
+        """Rename a single remote file or folder in place."""
+        path = normalize_remote_path(remote_path)
+        name = str(new_name or "").strip()
+        if not name or name in (".", "..") or "/" in name or "\\" in name:
+            raise TeraboxError("Enter a valid name without slashes.")
+        data = self._api(
+            "/api/filemanager",
+            method="POST",
+            params={"opera": "rename", "async": "2", "onnest": "fail"},
+            form={"filelist": json.dumps([{"path": path, "newname": name}], ensure_ascii=False)},
+        )
+        code = _errno(data)
+        if code == 0:
+            taskid = data.get("taskid")
+            if taskid:
+                self._wait_task(str(taskid), [path])
+            return
+        _raise_for_errno(data, "Could not rename on Terabox")
 
     # ------------------------------------------------------------------ upload
     def open_remote_dir(self, remote_dir: str):

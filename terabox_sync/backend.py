@@ -34,9 +34,10 @@ class TeraboxBackend:
         except OSError:
             pass
 
-    def ensure_connected(self) -> bool:
+    def ensure_connected(self) -> Optional[bool]:
+        """True=signed in, False=logged out, None=Terabox unreachable (session may be valid)."""
         ok = self.client.check_session()
-        if ok:
+        if ok is True:
             self._mark_connected()
         return ok
 
@@ -100,6 +101,9 @@ class TeraboxBackend:
 
     def move_paths(self, remote_paths: list[str], dest: str) -> None:
         self.client.move_paths(remote_paths, dest)
+
+    def rename_path(self, remote_path: str, new_name: str) -> None:
+        self.client.rename_path(remote_path, new_name)
 
     def upload_file(self, local_path, remote_dir: str, progress_cb=None) -> RemoteEntry:
         return self.client.upload_file(local_path, remote_dir, progress_cb=progress_cb)

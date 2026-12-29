@@ -22,7 +22,15 @@ from . import __version__
 from .config import Config, normalize_remote_base
 from .paths import browser_profile_dir, app_data_dir
 from .state import FileRecord, SyncState
-from .terabox import AuthExpired, RemoteEntry, RemoteNotFound, TeraboxError, normalize_remote_path
+from .terabox import (
+    AuthExpired,
+    RemoteEntry,
+    RemoteNotFound,
+    TeraboxError,
+    TeraboxNetworkError,
+    normalize_remote_path,
+    redact_sensitive,
+)
 
 logger = logging.getLogger("terabox_sync")
 
@@ -624,12 +632,19 @@ class SyncEngine:
             self._throttled_emit()
             return False
         try:
-            ok = bool(self.backend.ensure_connected())
+            result = self.backend.ensure_connected()
+        except TeraboxNetworkError as exc:
+            self._handle_network_error(exc.message, initial=initial)
+            return False
         except Exception as exc:
             logger.warning("Auto-connect failed: %s", exc)
-            ok = False
+            result = False
             if initial:
-                self.log("warn", f"Could not reach Terabox automatically: {exc}")
+                self.log("warn", f"Could not reach Terabox automatically: {redact_sensitive(exc)}")
+        if result is None:
+            self._handle_network_error("Terabox could not be reached.", initial=initial)
+            return False
+        ok = result is True
         self.connected = ok
         if ok:
             self.last_error = ""
@@ -649,6 +664,23 @@ class SyncEngine:
             self.log("warn", "Your Terabox session has expired. Click 'Connect Terabox' to sign in again.")
         self._emit_state(force=True)
         return ok
+
+    def _handle_network_error(self, message: str, initial: bool = False) -> None:
+        """Terabox is unreachable: keep the saved session and retry automatically."""
+        clean = redact_sensitive(message or "Terabox could not be reached.")
+        was_offline = self.last_result == "offline"
+        with self._lock:
+            self.connected = bool(self.connected or self.backend.has_saved_session())
+            self.last_result = "offline"
+            self.last_error = clean
+            self.phase = "idle"
+            self.current = ""
+        self._retry_at = time.monotonic() + max(15.0, self._retry_base())
+        if not was_offline:
+            self.log("warn", f"Terabox is unreachable — {clean} Your sign-in is still saved; retrying automatically.")
+        elif initial:
+            logger.debug("Offline on startup: %s", clean)
+        self._emit_state(force=True)
 
     def _do_login(self) -> None:
         if self.login_active:
@@ -677,12 +709,19 @@ class SyncEngine:
             with self._lock:
                 self.login_active = False
                 self.login_method = ""
+        offline = False
         if ok and not self.login_cancel.is_set():
             try:
-                ok = bool(self.backend.ensure_connected())
+                check = self.backend.ensure_connected()
+                offline = check is None
+                ok = check is True or offline
+            except TeraboxNetworkError as exc:
+                offline = True
+                ok = bool(self.backend.has_saved_session())
+                error = redact_sensitive(exc.message)
             except Exception as exc:
                 ok = False
-                error = str(exc)
+                error = redact_sensitive(str(exc))
         else:
             ok = False
         with self._lock:
@@ -690,8 +729,11 @@ class SyncEngine:
             self.phase = "idle"
         if ok:
             self.last_error = ""
-            self.log("success", "Terabox account connected.")
-            self._emit_raw("toast", {"kind": "success", "message": "Connected to Terabox"})
+            if offline:
+                self.log("info", "Sign-in complete, but Terabox is temporarily unreachable. Your session is saved; sync will resume automatically.")
+            else:
+                self.log("success", "Terabox account connected.")
+                self._emit_raw("toast", {"kind": "success", "message": "Connected to Terabox"})
             if self._has_root() and not self.paused:
                 self._retry_at = 0.0
                 self._queue(("run_pass", True, "connect"))
@@ -717,16 +759,24 @@ class SyncEngine:
         self.log("info", "Checking your session key with Terabox…")
         self._emit_state(force=True)
         ok = False
+        offline = False
         error: Optional[str] = None
         try:
             ok = bool(self.backend.import_session(text))
             if ok:
-                ok = bool(self.backend.ensure_connected())
+                check = self.backend.ensure_connected()
+                offline = check is None
+                ok = check is True or offline
                 if not ok:
                     error = "Terabox did not keep that session. Try copying a fresh `ndus` cookie."
+        except TeraboxNetworkError as exc:
+            offline = True
+            ok = bool(self.backend.has_saved_session())
+            error = redact_sensitive(exc.message)
+            logger.warning("Session key check offline (saved session preserved): %s", error)
         except Exception as exc:
-            error = str(exc) or "That session key was not accepted by Terabox."
-            logger.warning("Session key sign-in failed: %s", exc)
+            error = redact_sensitive(str(exc)) or "That session key was not accepted by Terabox."
+            logger.warning("Session key sign-in failed: %s", error)
         finally:
             with self._lock:
                 self.login_active = False
@@ -734,9 +784,15 @@ class SyncEngine:
                 self.phase = "idle"
                 self.connected = bool(ok)
         if ok:
-            self.last_error = ""
-            self.log("success", "Terabox account connected with your session key.")
-            self._emit_raw("toast", {"kind": "success", "message": "Connected to Terabox"})
+            if offline:
+                self.last_result = "offline"
+                self.last_error = error or "Terabox is temporarily unreachable."
+                self._retry_at = time.monotonic() + max(15.0, self._retry_base())
+                self.log("warn", "Terabox is temporarily unreachable. Your sign-in is saved; retrying automatically.")
+            else:
+                self.last_error = ""
+                self.log("success", "Terabox account connected with your session key.")
+                self._emit_raw("toast", {"kind": "success", "message": "Connected to Terabox"})
             if self._has_root() and not self.paused:
                 self._retry_at = 0.0
                 self._queue(("run_pass", True, "connect"))
@@ -747,10 +803,29 @@ class SyncEngine:
         self._emit_state(force=True)
 
     def _handle_auth_expired(self, message: str) -> None:
+        clean = redact_sensitive(message or "Your Terabox session has expired.")
+        # A one-off -6 / login redirect does not necessarily mean the cookies are gone:
+        # re-check (including the local cookie backup) before asking the user to reconnect.
+        try:
+            recheck = self.backend.ensure_connected()
+        except TeraboxNetworkError as exc:
+            self._handle_network_error(exc.message)
+            return
+        except Exception:
+            recheck = False
+        if recheck is None:
+            self._handle_network_error("Terabox could not be reached while checking your session.")
+            return
+        if recheck is True:
+            self.connected = True
+            self._retry_at = time.monotonic() + max(8.0, self._retry_base())
+            self.log("info", "Terabox asked to sign in again, but your saved session is still valid. Retrying shortly.")
+            self._emit_state(force=True)
+            return
         with self._lock:
             self.connected = False
             self.last_result = "auth"
-            self.last_error = message
+            self.last_error = clean
             self.phase = "idle"
             self.current = ""
             self._retry_at = 0.0
@@ -819,6 +894,12 @@ class SyncEngine:
     def fm_move(self, paths: list[str], dest: str) -> dict:
         return self._fm_call("move", paths=paths, dest=dest)
 
+    def fm_delete(self, paths: list[str]) -> dict:
+        return self._fm_call("delete", paths=paths)
+
+    def fm_rename(self, path: str, new_name: str) -> dict:
+        return self._fm_call("rename", path=path, new_name=new_name)
+
     def _handle_fm_command(self, cmd: tuple) -> None:
         op, done, box, kwargs = cmd
         if self._stop.is_set():
@@ -830,11 +911,15 @@ class SyncEngine:
         except AuthExpired as exc:
             self._handle_auth_expired(exc.message)
             result = {"ok": False, "error": exc.message, "auth": True}
+        except TeraboxNetworkError as exc:
+            self._handle_network_error(exc.message)
+            result = {"ok": False, "error": exc.message, "offline": True}
         except ValueError as exc:
-            result = {"ok": False, "error": str(exc)}
+            result = {"ok": False, "error": redact_sensitive(str(exc))}
         except Exception as exc:
-            logger.warning("File manager %s failed: %s", op, exc)
-            result = {"ok": False, "error": str(exc) or "Terabox could not complete that action."}
+            clean = redact_sensitive(str(exc))
+            logger.warning("File manager %s failed: %s", op, clean)
+            result = {"ok": False, "error": clean or "Terabox could not complete that action."}
         box["result"] = result
         done.set()
 
@@ -889,6 +974,27 @@ class SyncEngine:
             noun = "item" if len(paths) == 1 else f"{len(paths)} items"
             self.log("info", f"{verb} {noun} on Terabox to {dest}.")
             return {"ok": True, "path": dest}
+        if op == "delete":
+            raw_paths = kwargs.get("paths") or []
+            if not isinstance(raw_paths, (list, tuple)) or not raw_paths or len(raw_paths) > 50:
+                raise ValueError("Select between 1 and 50 items.")
+            paths = [normalize_remote_path(p) for p in raw_paths]
+            if "/" in paths:
+                raise ValueError("You cannot delete the Terabox root folder.")
+            self.backend.delete_paths(paths)
+            noun = "item" if len(paths) == 1 else f"{len(paths)} items"
+            self.log("delete", f"Deleted {noun} on Terabox.")
+            return {"ok": True}
+        if op == "rename":
+            path = normalize_remote_path(kwargs.get("path") or "")
+            new_name = str(kwargs.get("new_name") or "").strip()
+            if path == "/":
+                raise ValueError("You cannot rename the Terabox root folder.")
+            if not new_name or "/" in new_name or "\\" in new_name or new_name in (".", ".."):
+                raise ValueError("Enter a valid name without slashes.")
+            self.backend.rename_path(path, new_name)
+            self.log("info", f"Renamed on Terabox: {path} → {new_name}")
+            return {"ok": True, "name": new_name}
         return {"ok": False, "error": "Unknown file-manager action."}
 
     def _handle_sync_now(self) -> None:
@@ -1061,6 +1167,8 @@ class SyncEngine:
             self._pass(verify_remote, trigger)
         except AuthExpired as exc:
             self._handle_auth_expired(exc.message)
+        except TeraboxNetworkError as exc:
+            self._handle_network_error(exc.message)
         except _PassInterrupted as exc:
             # A file-manager request stepped in at a safe boundary; resume right after.
             if exc.reason == "fm":
@@ -1069,12 +1177,13 @@ class SyncEngine:
                 self.last_result = "paused"
                 self.log("info", "Sync paused. Remaining changes will continue when you resume.")
         except Exception as exc:
+            clean = redact_sensitive(str(exc))
             logger.exception("Sync pass failed")
-            self.last_error = str(exc)
+            self.last_error = clean
             self.last_result = "error"
             self._retry_at = time.monotonic() + self._retry_delay
             self._retry_delay = min(self._retry_delay * 2, self._retry_cap())
-            self.log("error", f"Sync failed: {exc}")
+            self.log("error", f"Sync failed: {clean}")
         finally:
             with self._lock:
                 self.busy = False
@@ -1290,7 +1399,7 @@ class SyncEngine:
                 self._ensure_dir_chain(rpath, rc)
             for rel in sorted(local_dirs):
                 self.state.upsert_dir(rel, join_remote(self._remote_root, rel))
-        except AuthExpired:
+        except (AuthExpired, TeraboxNetworkError):
             raise
         except _PassInterrupted as exc:
             if exc.reason == "fm":
@@ -1301,7 +1410,7 @@ class SyncEngine:
             return
         except Exception as exc:
             failed += 1
-            self.log("error", f"Could not create Terabox folders: {exc}")
+            self.log("error", f"Could not create Terabox folders: {redact_sensitive(exc)}")
             self.last_result = "partial"
             self._schedule_retry()
             return
@@ -1334,7 +1443,7 @@ class SyncEngine:
                     self.progress["bytes_uploaded"] = int(self.progress.get("bytes_uploaded", 0)) + task.size
                     self.progress["file_progress"] = 1.0
                 self._throttled_emit()
-            except AuthExpired:
+            except (AuthExpired, TeraboxNetworkError):
                 raise
             except _PassInterrupted as exc:
                 if exc.reason == "fm":
@@ -1353,7 +1462,7 @@ class SyncEngine:
                 with self._lock:
                     self.progress["done"] = int(self.progress.get("done", 0)) + 1
                     self.progress["failed"] = int(self.progress.get("failed", 0)) + 1
-                self.log("error", f"Could not upload '{task.rel}': {exc}")
+                self.log("error", f"Could not upload '{task.rel}': {redact_sensitive(exc)}")
                 self._throttled_emit()
 
         # ---- 4. finish --------------------------------------------------------------
@@ -1415,7 +1524,7 @@ class SyncEngine:
             try:
                 self._pacer.op()
                 self.backend.delete_paths([t.remote_path for t in tasks])
-            except AuthExpired:
+            except (AuthExpired, TeraboxNetworkError):
                 raise
             except _PassInterrupted:
                 raise
@@ -1426,7 +1535,7 @@ class SyncEngine:
                     try:
                         self._pacer.op()
                         self.backend.delete_paths([t.remote_path])
-                    except AuthExpired:
+                    except (AuthExpired, TeraboxNetworkError):
                         raise
                     except _PassInterrupted:
                         raise
@@ -1452,7 +1561,7 @@ class SyncEngine:
             try:
                 self._pacer.op()
                 self.backend.delete_paths([t.remote_path for t in tasks])
-            except AuthExpired:
+            except (AuthExpired, TeraboxNetworkError):
                 raise
             except _PassInterrupted:
                 raise
@@ -1462,7 +1571,7 @@ class SyncEngine:
                     try:
                         self._pacer.op()
                         self.backend.delete_paths([t.remote_path])
-                    except AuthExpired:
+                    except (AuthExpired, TeraboxNetworkError):
                         raise
                     except _PassInterrupted:
                         raise
@@ -1543,7 +1652,7 @@ class SyncEngine:
                 # (Terabox keeps it in the recycle bin) and create the folder instead.
                 try:
                     self.backend.delete_paths([ent.path or cur])
-                except AuthExpired:
+                except (AuthExpired, TeraboxNetworkError):
                     raise
                 except Exception as exc:
                     logger.warning("Delete before mkdir failed: %s", exc)
@@ -1556,7 +1665,7 @@ class SyncEngine:
             self._pacer.op()  # small human pause before creating each folder
             try:
                 self.backend.mkdir(cur)
-            except AuthExpired:
+            except (AuthExpired, TeraboxNetworkError):
                 raise
             except _PassInterrupted:
                 raise
@@ -1605,7 +1714,7 @@ class SyncEngine:
             self._pacer.op()  # small human pause before removing the old copy
             try:
                 self.backend.delete_paths([old_path])
-            except AuthExpired:
+            except (AuthExpired, TeraboxNetworkError):
                 raise
             except _PassInterrupted:
                 raise

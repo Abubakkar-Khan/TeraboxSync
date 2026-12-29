@@ -24,6 +24,7 @@ from .config import EDITABLE_KEYS, Config, normalize_remote_base
 from .engine import SyncEngine
 from .paths import app_data_dir, browser_profile_dir, is_frozen, launch_command, logs_dir, resource_path
 from .state import SyncState
+from .terabox import redact_sensitive
 from .tray import TrayController, make_icon_image
 
 logger = logging.getLogger("terabox_sync")
@@ -33,6 +34,13 @@ _MUTEX_HANDLE = None
 
 
 # --------------------------------------------------------------------------- infra
+class _RedactFormatter(logging.Formatter):
+    """Never write session cookies or tokens into app.log."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact_sensitive(super().format(record))
+
+
 def setup_logging(debug: bool = False) -> None:
     root = logging.getLogger("terabox_sync")
     root.setLevel(logging.DEBUG if debug else logging.INFO)
@@ -41,13 +49,13 @@ def setup_logging(debug: bool = False) -> None:
         return
     try:
         fh = RotatingFileHandler(logs_dir() / "app.log", maxBytes=1_500_000, backupCount=3, encoding="utf-8")
-        fh.setFormatter(logging.Formatter("%(asctime)s  %(levelname)-7s %(message)s"))
+        fh.setFormatter(_RedactFormatter("%(asctime)s  %(levelname)-7s %(message)s"))
         root.addHandler(fh)
     except Exception:
         pass
     if debug or not is_frozen():
         sh = logging.StreamHandler()
-        sh.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+        sh.setFormatter(_RedactFormatter("%(levelname)s %(name)s: %(message)s"))
         sh.setLevel(logging.DEBUG if debug else logging.WARNING)
         root.addHandler(sh)
 
@@ -65,6 +73,48 @@ def acquire_single_instance():
         return handle
     except Exception:
         return True
+
+
+def set_clipboard_text(text: str) -> bool:
+    """Copy redacted text to the Windows clipboard (no external dependencies)."""
+    import ctypes
+
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+        kernel32.GlobalAlloc.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+        user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+        user32.SetClipboardData.restype = ctypes.c_void_p
+
+        data = (text or "").encode("utf-16-le") + b"\x00\x00"
+        handle = kernel32.GlobalAlloc(0x0002, len(data))  # GMEM_MOVEABLE
+        if not handle:
+            return False
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            kernel32.GlobalFree(handle)
+            return False
+        ctypes.memmove(ptr, data, len(data))
+        kernel32.GlobalUnlock(handle)
+        if not user32.OpenClipboard(None):
+            kernel32.GlobalFree(handle)
+            return False
+        try:
+            user32.EmptyClipboard()
+            if not user32.SetClipboardData(13, handle):  # CF_UNICODETEXT
+                kernel32.GlobalFree(handle)
+                return False
+            handle = None
+            return True
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return False
 
 
 def show_message(title: str, text: str) -> None:
@@ -378,7 +428,7 @@ class Api:
                 os.startfile(root)  # type: ignore[attr-defined]
                 return {"ok": True}
         except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": redact_sensitive(str(exc))}
         return {"ok": False, "error": "The sync folder is not available."}
 
     def open_remote_folder(self) -> dict:
@@ -395,7 +445,7 @@ class Api:
             webbrowser.open(url)
             return {"ok": True}
         except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": redact_sensitive(str(exc))}
 
     # ---- Terabox file manager
     def fm_list(self, path: Any) -> dict:
@@ -414,6 +464,14 @@ class Api:
             return {"ok": False, "error": "Select at least one item to move."}
         return self._app.engine.fm_move([str(p) for p in paths], str(dest or "/"))
 
+    def fm_delete(self, paths: Any) -> dict:
+        if not isinstance(paths, list) or not paths:
+            return {"ok": False, "error": "Select at least one item to delete."}
+        return self._app.engine.fm_delete([str(p) for p in paths])
+
+    def fm_rename(self, path: Any, new_name: Any) -> dict:
+        return self._app.engine.fm_rename(str(path or ""), str(new_name or ""))
+
     def open_terabox_path(self, path: Any) -> dict:
         raw = str(path or "/").strip() or "/"
         encoded = urllib.parse.quote(raw if raw.startswith("/") else "/" + raw, safe="/")
@@ -422,14 +480,20 @@ class Api:
             webbrowser.open(url)
             return {"ok": True}
         except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": redact_sensitive(str(exc))}
 
     def open_logs_folder(self) -> dict:
         try:
             os.startfile(str(logs_dir()))  # type: ignore[attr-defined]
             return {"ok": True}
         except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": redact_sensitive(str(exc))}
+
+    def copy_text(self, text: Any) -> dict:
+        clean = redact_sensitive(str(text or "")).strip()
+        if not clean:
+            return {"ok": False, "error": "Nothing to copy."}
+        return {"ok": set_clipboard_text(clean)}
 
     def quit_app(self) -> dict:
         threading.Thread(target=self._app.quit, name="terabox-sync-quit", daemon=True).start()

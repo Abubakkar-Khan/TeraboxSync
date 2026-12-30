@@ -13,25 +13,10 @@
 
   <div class="app">
     <header class="topbar">
-      <div class="brand">
-        <span class="brand-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="28" height="28">
-            <rect x="0.75" y="0.75" width="22.5" height="22.5" rx="6.4" fill="var(--phi-paper)" stroke="var(--phi-edge)" stroke-width="1.2"/>
-            <g fill="none" stroke="var(--phi-ink)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" transform="translate(3.1 3.4) scale(0.74)">
-              <path d="M12 13v8"/>
-              <path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/>
-              <path d="m8 17 4-4 4 4"/>
-            </g>
-            <circle cx="18.7" cy="6.1" r="2.15" fill="var(--phi-red)" stroke="var(--phi-paper)" stroke-width="1.3"/>
-          </svg>
-        </span>
-        <div class="brand-mark" id="brandMark" role="img" aria-label="TERABOX SYNC"></div>
-        <span class="brand-rule" aria-hidden="true"></span>
-        <span class="brand-sub">Folder mirror</span>
-      </div>
       <nav class="view-tabs" aria-label="Pages">
         <button class="view-tab active" id="tabSync" type="button" data-icon="refresh" aria-current="page"><span>Sync</span></button>
         <button class="view-tab" id="tabFiles" type="button" data-icon="folder"><span>Terabox Files</span></button>
+        <button class="view-tab" id="tabLogs" type="button" data-icon="file"><span>Logs</span></button>
       </nav>
       <div class="topbar-right">
         <div class="pill" id="connPill"><span class="dot"></span><span id="connPillText">Starting…</span></div>
@@ -43,13 +28,24 @@
       <!-- HERO -->
       <section class="hero tone-idle" id="hero">
         <div class="hero-main">
-          <div class="eyebrow"><span class="eyebrow-dot" id="eyebrowDot"></span><span id="heroEyebrow">SYNC STATUS</span></div>
           <h1 id="heroTitle">Getting things ready…</h1>
           <p class="hero-sub" id="heroSub">Connecting to Terabox Sync.</p>
 
           <div class="progress-area" id="progressArea" hidden>
             <div class="progress-meta"><span id="progressLabel"></span><span id="progressPct"></span></div>
             <div class="progress-track" id="progressTrack"><div class="progress-fill" id="progressFill"></div></div>
+          </div>
+
+          <div class="sync-flight" id="syncFlight" hidden aria-hidden="true">
+            <span class="flight-end">This PC</span>
+            <div class="flight-lane">
+              <span class="flight-packet" style="--i:0"></span>
+              <span class="flight-packet" style="--i:1"></span>
+              <span class="flight-packet" style="--i:2"></span>
+              <span class="flight-packet" style="--i:3"></span>
+              <span class="flight-packet" style="--i:4"></span>
+            </div>
+            <span class="flight-end">Terabox</span>
           </div>
         </div>
 
@@ -92,7 +88,7 @@
           <!-- Folder card -->
           <section class="card folder-card">
             <div class="card-head">
-              <div class="card-title"><span class="step-badge" id="folderStep">1</span><span>Sync folder</span></div>
+              <div class="card-title">Sync folder</div>
               <button class="btn btn-secondary btn-small" id="btnChooseFolder">Choose folder</button>
             </div>
 
@@ -100,7 +96,7 @@
               <div class="empty-art" id="folderEmptyArt"></div>
               <div class="empty-text">
                 <div class="empty-title" id="folderEmptyTitle">Choose a folder on this PC</div>
-                <div class="empty-sub" id="folderEmptySub">Every file and subfolder inside it will appear in your Terabox account with the same structure.</div>
+                <div class="empty-sub" id="folderEmptySub">Its files and subfolders are mirrored to Terabox.</div>
               </div>
             </div>
 
@@ -122,18 +118,17 @@
                 </div>
                 <button class="mini-btn" id="btnOpenRemote" title="Open this folder on terabox.com">Open</button>
               </div>
-              <div class="folder-hint" id="folderHint"></div>
             </div>
           </section>
 
           <!-- Account card -->
           <section class="card account-card">
             <div class="card-head">
-              <div class="card-title"><span class="step-badge" id="accountStep">2</span><span>Terabox account</span></div>
+              <div class="card-title">Terabox account</div>
               <span class="badge off" id="accountBadge">Not connected</span>
             </div>
             <div class="account-body">
-              <div class="account-text" id="accountText">Connect your Terabox account once. The sign-in is remembered on this PC and reused in the background.</div>
+              <div class="account-text" id="accountText">Sign in once. Your session stays on this PC.</div>
               <div class="account-actions">
                 <button class="btn btn-secondary" id="btnConnect">Connect Terabox</button>
                 <button class="btn btn-text" id="btnSessionKey" title="Last resort: paste a Terabox session cookie">Use a session key</button>
@@ -214,13 +209,25 @@
       </section>
     </main>
 
+    <!-- LOGS -->
+    <main class="content logs-view" id="logsView" hidden>
+      <section class="card logs-card">
+        <div class="card-head">
+          <div class="card-title">Activity log</div>
+          <div class="card-head-actions">
+            <button class="btn btn-secondary btn-small" id="btnExportLogsCsv" type="button" data-icon="download"><span>Export CSV</span></button>
+            <button class="btn btn-text btn-small" id="btnCopyLogsPage" type="button">Copy</button>
+            <button class="btn btn-text btn-small" id="btnClearLogsPage" type="button">Clear</button>
+          </div>
+        </div>
+        <div class="logs-table-head"><span>Time</span><span>Level</span><span>Message</span></div>
+        <div class="logs-list" id="logsList" role="log" aria-live="polite"></div>
+        <div class="logs-empty" id="logsEmpty" hidden>No activity yet.</div>
+      </section>
+    </main>
+
     <footer class="footer">
       <span id="footerLeft">Terabox Sync</span>
-      <span class="footer-right">
-        <button class="link-btn" id="btnLogs">Open logs</button>
-        <span class="sep">·</span>
-        <span>Private — files go straight from this PC to your Terabox account</span>
-      </span>
     </footer>
   </div>
 

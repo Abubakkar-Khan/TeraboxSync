@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import logging
 import os
@@ -12,6 +13,7 @@ import time
 import traceback
 import urllib.parse
 import webbrowser
+from datetime import datetime
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
@@ -163,11 +165,18 @@ def start_static_server(directory: Path) -> tuple[ThreadingHTTPServer, int]:
 
 
 def ensure_window_icon() -> Optional[str]:
-    ico = app_data_dir() / "app.ico"
+    # New filename + always regenerate: older builds cached a blue icon at app.ico
+    # that Windows kept showing even after the PHI mark was updated.
+    ico = app_data_dir() / "app-window.ico"
     try:
-        if not ico.exists():
-            img = make_icon_image(256)
-            img.save(ico, format="ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+        img = make_icon_image(256)
+        img.save(ico, format="ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+        stale = app_data_dir() / "app.ico"
+        if stale.exists():
+            try:
+                stale.unlink()
+            except OSError:
+                pass
         return str(ico)
     except Exception:
         logger.debug("Could not create window icon", exc_info=True)
@@ -479,6 +488,32 @@ class Api:
         try:
             webbrowser.open(url)
             return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": redact_sensitive(str(exc))}
+
+    def export_logs_csv(self, rows: Any = None) -> dict:
+        """Export the redacted activity log as a CSV file in Downloads."""
+        source = rows if isinstance(rows, list) and rows else (self._app.engine.snapshot().get("logs") or [])
+        downloads = Path(os.path.expanduser("~")) / "Downloads"
+        try:
+            downloads.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            target = downloads / f"terabox-sync-activity-{stamp}.csv"
+            with target.open("w", encoding="utf-8-sig", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["Time", "Level", "Message"])
+                for row in source:
+                    if not isinstance(row, dict):
+                        continue
+                    when = row.get("time") or row.get("at") or ""
+                    if isinstance(when, (int, float)):
+                        when = datetime.fromtimestamp(float(when)).strftime("%Y-%m-%d %H:%M:%S")
+                    w.writerow([
+                        str(when),
+                        str(row.get("level") or "info"),
+                        redact_sensitive(str(row.get("message") or row.get("text") or "")),
+                    ])
+            return {"ok": True, "path": str(target), "count": len(source)}
         except Exception as exc:
             return {"ok": False, "error": redact_sensitive(str(exc))}
 

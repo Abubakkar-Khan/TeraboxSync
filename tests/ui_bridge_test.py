@@ -107,10 +107,11 @@ def main() -> int:
             if not cond:
                 problems.append(msg)
 
-        # 0. Brand: dot-matrix wordmark spells TERABOX SYNC and drives the animated sweep.
-        expect(page.locator("#brandMark svg").get_attribute("aria-label") == "TERABOX SYNC", "topbar wordmark reads TERABOX SYNC")
-        expect(page.locator("#brandMark .wm-dot").count() > 100, f"wordmark dots rendered, got {page.locator('#brandMark .wm-dot').count()}")
-        expect(page.locator(".brand-icon svg").count() == 1, "theme brand icon present in the top bar")
+        # 0. Clean top bar: no product wordmark/icon; three page tabs (Sync, Terabox Files, Logs).
+        expect(page.locator("#brandMark").count() == 0, "top-left brand wordmark removed")
+        expect(page.locator(".brand-icon").count() == 0, "top-left brand icon removed")
+        expect(page.locator("#btnLogs").count() == 0, "bottom Open logs file-open button removed")
+        expect(text("#tabSync") == "Sync" and "Terabox Files" in text("#tabFiles") and text("#tabLogs") == "Logs", "three page tabs")
 
         # 1. Onboarding -> choose folder
         expect(text("#heroTitle") == "Mirror a folder to Terabox", f"onboarding title, got {text('#heroTitle')!r}")
@@ -210,6 +211,9 @@ def main() -> int:
         expect(text("#connPillText") == "Syncing…", f"pill syncing, got {text('#connPillText')!r}")
         expect(page.locator("#progressArea").is_visible(), "progress area visible")
         expect(page.locator(".log-item").count() == 3, f"3 log items, got {page.locator('.log-item').count()}")
+        expect(page.locator("#syncFlight").is_visible() and page.locator("#syncFlight .flight-packet").count() == 5,
+               "lively transfer animation shown while syncing")
+        expect("is-syncing" in page.get_attribute("#hero", "class"), "animated sync state class")
         expect("64%" in page.title() and "Uploading" in page.title(), f"document title: {page.title()!r}")
         expect(page.locator("#btnPrimary").is_disabled(), "primary disabled while syncing")
         expect("spinner" in page.inner_html("#btnPrimary"), "spinner shown in primary while syncing")
@@ -392,14 +396,35 @@ def main() -> int:
         expect(text("#heroTitle") == "We can’t find your sync folder", f"folder missing title: {text('#heroTitle')!r}")
         expect("E:\\\\Gone" in text("#heroSub") or "E:\\Gone" in text("#heroSub"), f"missing path in subtitle: {text('#heroSub')!r}")
 
-        # 14. External link buttons
-        for sel, api_name in (("#btnOpenLocal", "open_local_folder"), ("#btnOpenRemote", "open_remote_folder"), ("#btnLogs", "open_logs_folder")):
-            page.evaluate("s => window.__tsEvent('state', s)", s)
-            page.wait_for_timeout(80)
+        # 14. External link buttons + in-app Logs page with CSV export
+        s_links = with_folder(revision=11, connection={"connected": True, "has_saved_session": True},
+                              stats={"files": 12, "last_sync_at": 1700000600, "last_result": "ok"}, logs=s2["logs"])
+        for sel, api_name in (("#btnOpenLocal", "open_local_folder"), ("#btnOpenRemote", "open_remote_folder")):
+            push(s_links)
             if page.locator(sel).is_visible():
                 page.click(sel)
                 page.wait_for_timeout(120)
-        expect(len(calls("open_logs_folder")) == 1, "open_logs_folder called")
+        expect(len(calls("open_local_folder")) == 1 and len(calls("open_remote_folder")) == 1, "external link buttons called")
+        s14 = copy.deepcopy(s)
+        s14["revision"] = 11
+        s14["logs"] = [
+            {"id": 9001, "ts": 1700000000, "level": "info", "message": "Folder check complete."},
+            {"id": 9002, "ts": 1700000060, "level": "upload", "message": "Uploaded: photo.png"},
+        ]
+        push(s14)
+        page.click("#tabLogs")
+        page.wait_for_timeout(120)
+        expect(page.locator("#logsView").is_visible() and not page.locator("#content").is_visible(), "Logs page shown in app")
+        expect(page.locator("#logsList .log-row").count() == 2, "Logs page lists activity entries")
+        page.evaluate("() => { window.__api_responses.export_logs_csv = rows => ({ok: true, count: rows.length}); }")
+        page.click("#btnExportLogsCsv")
+        page.wait_for_timeout(120)
+        csv_calls = calls("export_logs_csv")
+        expect(len(csv_calls) == 1 and len(csv_calls[0][1]) == 2, f"CSV export rows: {csv_calls}")
+        expect("Exported" in text("#toastStack"), "CSV export toast shown")
+        page.click("#tabSync")
+        page.wait_for_timeout(120)
+        expect(page.locator("#content").is_visible(), "Sync view restored from Logs")
 
         # 15. Terabox Files page: browse, create folder, copy and move
         fm_entries = {
@@ -435,6 +460,12 @@ def main() -> int:
         expect(page.locator("#fmList .fm-row >> nth=0").get_attribute("data-path") == "/Archive", "folders sorted first")
         expect(page.locator("#fmList .fm-row >> nth=2").get_attribute("data-path") == "/welcome.txt", "files after folders")
         expect(text("#fmFootPath") == "/", "breadcrumb/foot path at root")
+        # Cache: switching away and back reuses the recent listing instead of refetching.
+        page.click("#fmPlaceBase")
+        page.wait_for_timeout(120)
+        page.click("#fmPlaceRoot")
+        page.wait_for_timeout(120)
+        expect(len([c for c in calls("fm_list") if c[1] == "/"]) == 1, "Files tab reuses cached folder listing")
         # Select a row -> copy via destination picker
         page.click("#fmList .fm-row >> nth=1")
         page.wait_for_timeout(100)
@@ -525,9 +556,12 @@ def main() -> int:
         # Toast copy affordance for an error toast.
         page.evaluate("""() => {
           window.__clipboard = '';
-          window.__api_responses.open_logs_folder = () => ({ ok: false, error: 'Could not open logs: Cookie: ndus=TOAST_SECRET' });
+          window.__api_responses.export_logs_csv = () => ({ ok: false, error: 'Could not export CSV: Cookie: ndus=TOAST_SECRET' });
+          return undefined;
         }""")
-        page.click("#btnLogs")
+        page.click("#tabLogs")
+        page.wait_for_timeout(120)
+        page.click("#btnExportLogsCsv")
         page.wait_for_timeout(150)
         expect(page.locator(".toast.error .t-copy").count() >= 1, "error toast has a Copy button")
         page.locator(".toast.error .t-copy").first.click()
@@ -535,6 +569,8 @@ def main() -> int:
         toast_copied = page.evaluate("window.__clipboard")
         expect("TOAST_SECRET" not in toast_copied and "cookie: <redacted>" in toast_copied,
                f"toast copy uses redacted text: {toast_copied!r}")
+        page.click("#tabSync")
+        page.wait_for_timeout(120)
 
         # Python bridge fallback when browser clipboard API is unavailable.
         page.evaluate("""() => {

@@ -727,10 +727,15 @@ class TeraboxClient:
             "--remote-debugging-address=127.0.0.1",
             "--no-first-run",
             "--no-default-browser-check",
+            # Google sign-in opens accounts.google.com in a popup; without this
+            # Chrome can block it and leave a blank window on the Google button.
+            "--disable-popup-blocking",
             # A brand-new Chrome profile otherwise fails the Windows certificate
             # check for Terabox's CDN scripts (ERR_CERT_VERIFIER_CHANGED), which
             # leaves the login page half-loaded and Google sign-in stuck.
-            "--disable-features=ChromeRootStoreUsed,Translate,MediaRouter",
+            "--disable-features=ChromeRootStoreUsed,Translate,MediaRouter,OptimizationHints,CalculateNativeWinOcclusion",
+            # Some Windows GPUs leave the Google OAuth popup painted blank.
+            "--disable-gpu",
             "--window-size=1280,880",
             MAIN_URL,
         ]

@@ -34,6 +34,7 @@
     scissors: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" x2="8.12" y1="4" y2="15.88"/><line x1="14.47" x2="20" y1="14.48" y2="20"/><line x1="8.12" x2="12" y1="8.12" y2="12"/>',
     clipboard: '<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
     pencil: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
   };
 
   const $ = (id) => document.getElementById(id);
@@ -51,7 +52,8 @@
   let settingsKeyPending = false;  // session key submitted from Settings, waiting for engine state
   let settingsKeyStartRev = 0;
   let settingsKeyFailed = false;
-  let activeView = 'sync';   // 'sync' | 'files'
+  let activeView = 'sync';   // 'sync' | 'files' | 'logs'
+  let lastFilesSig = '';
 
   // ------------------------------------------------------------------ helpers
   const esc = (value) => String(value == null ? '' : value)
@@ -345,101 +347,6 @@
     });
   }
 
-  // Dot-matrix wordmark "TERABOX SYNC": dots cascade in once, then a single red
-  // signal pixel walks the word left to right and rests between sweeps (PHI WordMark).
-  const WORDMARK_GLYPHS = {
-    T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
-    E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
-    R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
-    A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
-    B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
-    O: ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
-    X: ['10001', '10001', '01010', '00100', '01010', '10001', '10001'],
-    S: ['01111', '10000', '10000', '01111', '00001', '00001', '11110'],
-    Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
-    N: ['10001', '11001', '10101', '10101', '10101', '10011', '10001'],
-    C: ['01110', '10001', '10000', '10000', '10000', '10001', '01110'],
-  };
-  let wordmarkTimer = 0;
-
-  function renderWordmark(text) {
-    const host = $('brandMark');
-    if (!host) return;
-    clearInterval(wordmarkTimer);
-    wordmarkTimer = 0;
-    host.classList.remove('wm-anim');
-
-    const step = 3.25;
-    const r = 1.22;
-    const pad = 1.6;
-    const wordGap = 3;
-    const placed = [];
-    let col = 0;
-    let maxCol = 0;
-    for (const ch of String(text).toUpperCase()) {
-      const rows = WORDMARK_GLYPHS[ch];
-      if (!rows) { col += wordGap; continue; }
-      for (let row = 0; row < 7; row++) {
-        for (let c = 0; c < 5; c++) {
-          if (rows[row][c] !== '1') continue;
-          placed.push({ col: col + c, row, delay: Math.round((col + c) * 11 + row * 15) });
-          if (col + c > maxCol) maxCol = col + c;
-        }
-      }
-      col += 6;
-    }
-    const width = maxCol * step + pad * 2;
-    const height = 6 * step + pad * 2;
-    placed.forEach((d) => {
-      d.cx = pad + d.col * step;
-      d.cy = pad + d.row * step;
-    });
-    const dotsSvg = placed.map((d) =>
-      `<circle class="wm-dot" cx="${d.cx.toFixed(2)}" cy="${d.cy.toFixed(2)}" r="${r}" style="fill:var(--phi-ink);--d:${d.delay}"/>`
-    ).join('');
-    host.innerHTML = `<svg width="${width.toFixed(1)}" height="${height.toFixed(1)}" viewBox="0 0 ${width.toFixed(1)} ${height.toFixed(1)}" role="img" aria-label="${esc(text)}"><title>${esc(text)}</title>${dotsSvg}</svg>`;
-    if (reduceMotion() || !placed.length) return;
-
-    // One-time dot cascade (CSS handles the stagger through --d).
-    void host.offsetWidth;
-    host.classList.add('wm-anim');
-
-    const dots = Array.from(host.querySelectorAll('.wm-dot'));
-    const ink = cssColor('--phi-ink');
-    const red = cssColor('--phi-red');
-    const span = maxCol + 1 + 20; // sweep + a quiet rest before it loops
-    let phase = 0;
-    let lit = [];
-    const clearLit = () => {
-      for (const item of lit) {
-        item.el.setAttribute('r', String(r));
-        if (item.wasRed) item.el.style.fill = ink;
-      }
-      lit = [];
-    };
-    const paint = () => {
-      clearLit();
-      const head = phase - 10;
-      if (head < 0 || head > maxCol) return;
-      const crestRow = phase % 7;
-      for (let i = 0; i < placed.length; i++) {
-        const d = placed[i];
-        if (d.col !== head && d.col !== head - 1) continue;
-        const el = dots[i];
-        const isCrest = d.col === head && d.row === crestRow;
-        const scale = isCrest ? 1.6 : d.col === head ? 1.22 : 1.08;
-        el.setAttribute('r', (r * scale).toFixed(2));
-        if (isCrest) el.style.fill = red;
-        lit.push({ el, wasRed: isCrest });
-      }
-    };
-    wordmarkTimer = setInterval(() => {
-      if (document.hidden) return;
-      phase = (phase + 1) % span;
-      paint();
-    }, 180);
-  }
-
   // ------------------------------------------------------------------ view model
   function computeView(st) {
     const setup = st.setup;
@@ -684,8 +591,18 @@
     }
 
     if (activeView === 'files') {
+      const sig = `${S.stats.files}:${S.stats.last_sync_at}:${S.sync.busy}`;
+      if (sig !== lastFilesSig) {
+        lastFilesSig = sig;
+        FileManager.invalidate();
+      }
       FileManager.places();
       document.title = 'Terabox Files · Terabox Sync';
+      return;
+    }
+    if (activeView === 'logs') {
+      renderLogsPage();
+      document.title = 'Logs · Terabox Sync';
       return;
     }
 
@@ -718,9 +635,10 @@
 
   function renderHero(st, v) {
     const hero = $('hero');
-    hero.className = `hero tone-${v.tone}`;
-    $('heroEyebrow').textContent = v.eyebrow;
-    $('eyebrowDot').className = `eyebrow-dot ${v.tone === 'busy' ? 'busy' : v.tone}`;
+    const animated = v.mode === 'syncing';
+    const resting = animated && v.title === 'Taking a short break…';
+    hero.className = `hero tone-${v.tone}${animated ? ' is-syncing' : ''}${resting ? ' is-resting' : ''}`;
+    $('syncFlight').hidden = !animated;
     $('heroTitle').textContent = v.title;
     $('heroSub').textContent = v.sub;
 
@@ -776,27 +694,24 @@
       el.hidden = true;
       el.dataset.action = '';
       el.disabled = true;
+      delete el.dataset.renderKey;
       return;
     }
     el.hidden = false;
     el.disabled = !!def.disabled;
     el.dataset.action = def.action || '';
     const variant = def.variant === 'ghost' ? 'btn-ghost' : def.variant === 'secondary' ? 'btn-secondary' : 'btn-primary';
+    // Only replace innerHTML when the button actually changes: rewriting it on every
+    // state tick restarts the spinner's CSS animation and makes it look frozen.
+    const key = `${variant}|${def.label}|${def.spinner ? 1 : 0}`;
+    if (el.dataset.renderKey === key) return;
+    el.dataset.renderKey = key;
     el.className = `btn btn-lg ${variant}`;
     el.innerHTML = `${def.spinner ? '<span class="spinner"></span>' : ''}<span>${esc(def.label)}</span>`;
   }
 
   function renderFolder(st) {
     const setup = st.setup;
-    const cfg = st.config;
-    const step = $('folderStep');
-    if (setup.has_folder) {
-      step.className = 'step-badge done';
-      step.innerHTML = icon('check');
-    } else {
-      step.className = 'step-badge active';
-      step.textContent = '1';
-    }
 
     const empty = $('folderEmpty');
     const info = $('folderInfo');
@@ -811,7 +726,7 @@
       $('folderEmptyTitle').textContent = missing ? 'Sync folder not found' : 'Choose a folder on this PC';
       $('folderEmptySub').textContent = missing
         ? `We couldn’t open ${setup.local_root}. Reconnect the drive, or choose a different folder.`
-        : 'Every file and subfolder inside it will appear in your Terabox account with the same structure.';
+        : 'Its files and subfolders are mirrored to Terabox.';
       choose.innerHTML = `${icon('folder')}<span>Choose folder</span>`;
     } else {
       empty.hidden = true;
@@ -823,16 +738,11 @@
       const rp = $('remotePath');
       rp.textContent = setup.remote_root;
       rp.title = setup.remote_root;
-      const hint = cfg.mirror_deletes
-        ? '<strong>Auto-sync is on.</strong> New and changed files upload automatically. Edits replace the Terabox copy, and local deletions are removed there too — recoverable from the Terabox recycle bin.'
-        : '<strong>Auto-sync is on.</strong> New and changed files upload automatically, and edits replace the Terabox copy. Local deletions stay on Terabox while “Mirror deletions” is off.';
-      $('folderHint').innerHTML = `${icon('shield')}<span>${hint}</span>`;
     }
   }
 
   function renderAccount(st) {
     const conn = st.connection;
-    const step = $('accountStep');
     const badge = $('accountBadge');
     const text = $('accountText');
     const btnC = $('btnConnect');
@@ -840,37 +750,31 @@
     const btnOut = $('btnSignOut');
 
     if (conn.connected) {
-      step.className = 'step-badge done';
-      step.innerHTML = icon('check');
       badge.className = 'badge ok';
       badge.textContent = 'Connected';
-      text.textContent = 'Signed in on this PC. Terabox Sync reuses your secure browser session in the background — no need to sign in each time.';
+      text.textContent = 'Signed in on this PC. Your session is reused automatically.';
       btnC.hidden = true;
       btnKey.hidden = true;
       btnOut.hidden = false;
       if (btnOut.dataset.armed !== '1') btnOut.textContent = 'Sign out';
     } else if (conn.login_active) {
       const byKey = conn.login_method === 'key';
-      step.className = 'step-badge active';
-      step.textContent = '2';
       badge.className = 'badge warn';
       badge.textContent = byKey ? 'Checking key…' : 'Signing in…';
       text.textContent = byKey
-        ? 'Confirming your session key with Terabox. This takes a few seconds.'
-        : 'Finish signing in in the Chrome window that just opened. This card updates automatically.';
+        ? 'Confirming your session key with Terabox.'
+        : 'Finish signing in in the Chrome window that opened.';
       btnC.hidden = byKey;
       if (!byKey) btnC.innerHTML = `${icon('x')}<span>Cancel</span>`;
       btnKey.hidden = true;
       btnOut.hidden = true;
     } else {
       const saved = !!conn.has_saved_session;
-      step.className = `step-badge${st.setup.has_folder ? ' active' : ''}`;
-      step.textContent = '2';
       badge.className = 'badge off';
       badge.textContent = 'Not connected';
       text.textContent = saved
-        ? 'Your saved Terabox session needs a refresh. Reconnect to continue syncing your folder.'
-        : 'Connect your Terabox account once. The sign-in is remembered on this PC and reused in the background.';
+        ? 'Your saved session needs a refresh.'
+        : 'Sign in once. Your session stays on this PC.';
       btnC.hidden = false;
       btnC.innerHTML = `${icon('cloud')}<span>${saved ? 'Reconnect Terabox' : 'Connect Terabox'}</span>`;
       btnKey.hidden = false;
@@ -911,6 +815,42 @@
         </div>
       </div>`;
     }).join('');
+  }
+
+  function visibleLogs() {
+    return ((S && S.logs) || []).filter((l) => l.id > logClearSeq);
+  }
+
+  function renderLogsPage() {
+    const logs = visibleLogs().slice().reverse();
+    $('logsEmpty').hidden = logs.length > 0;
+    $('logsList').innerHTML = logs.map((l) => {
+      const level = ['upload', 'delete', 'folder', 'success', 'warn', 'error', 'info'].includes(l.level) ? l.level : 'info';
+      return `<div class="log-row ${level}">
+        <span class="log-row-time">${esc(fmtTime(l.ts))}</span>
+        <span class="log-row-level">${esc(level)}</span>
+        <span class="log-row-msg">${esc(l.message)}</span>
+      </div>`;
+    }).join('');
+  }
+
+  function clearActivity() {
+    const logs = visibleLogs();
+    if (!logs.length) return;
+    logClearSeq = logs[logs.length - 1].id || Date.now();
+    logSig = '';
+    renderLogs(S);
+    if (activeView === 'logs') renderLogsPage();
+  }
+
+  async function exportLogsCsv() {
+    const rows = visibleLogs().map((l) => ({ time: fmtDate(l.ts) + ' ' + fmtTime(l.ts), level: l.level, message: l.message }));
+    if (!rows.length) { showToast('Nothing to export yet.', 'info'); return; }
+    try {
+      const r = await callApi('export_logs_csv', rows);
+      if (r && r.ok) showToast(`Exported ${rows.length} entries to CSV.`, 'success');
+      else showToast((r && r.error) || 'Could not export the CSV.', 'error');
+    } catch (e) { showToast(errText(e), 'error'); }
   }
 
   function refreshRelativeTimes() {
@@ -1417,7 +1357,9 @@
       folderParent: '/',
       folderTarget: 'main',
       renamePath: '',
+      cache: new Map(), // path -> { entries, ts }; keeps back/forward instant
     };
+    const CACHE_TTL_MS = 30000;
 
     function places() {
       const setup = (S && S.setup) || {};
@@ -1484,34 +1426,48 @@
       fm.path = normPath(path);
       fm.selected.clear();
       fm.lastSelected = '';
-      fm.loading = true;
       fm.error = '';
       fm.notConnected = false;
+      if (opts.refresh) fm.cache.clear();
+      const hit = !opts.refresh ? fm.cache.get(fm.path) : null;
+      const fresh = hit && Date.now() - hit.ts < CACHE_TTL_MS;
+      if (hit) {
+        fm.entries = hit.entries;
+        fm.loading = false;
+      } else {
+        fm.entries = [];
+        fm.loading = true;
+      }
       renderMain();
+      const recordHistory = () => {
+        if (opts.push !== false && !opts.fromHistory) {
+          fm.history = fm.history.slice(0, fm.historyIndex + 1);
+          if (fm.history[fm.historyIndex] !== fm.path) {
+            fm.history.push(fm.path);
+            fm.historyIndex = fm.history.length - 1;
+          }
+        } else if (opts.fromHistory && fm.history.length === 0) {
+          fm.history = [fm.path];
+          fm.historyIndex = 0;
+        }
+      };
+      if (fresh) { recordHistory(); return; }
       try {
         const res = await callApi('fm_list', fm.path);
         if (token !== fm.loadSeq) return;
         if (!res || !res.ok) {
-          fm.entries = [];
+          if (!hit) fm.entries = [];
           fm.notConnected = !!(res && res.auth);
           fm.error = (res && res.error) || 'Could not load this folder.';
         } else {
           fm.path = normPath(res.path || fm.path);
           fm.entries = sortEntries(Array.isArray(res.entries) ? res.entries : []);
-          if (opts.push !== false && !opts.fromHistory) {
-            fm.history = fm.history.slice(0, fm.historyIndex + 1);
-            if (fm.history[fm.historyIndex] !== fm.path) {
-              fm.history.push(fm.path);
-              fm.historyIndex = fm.history.length - 1;
-            }
-          } else if (opts.fromHistory && fm.history.length === 0) {
-            fm.history = [fm.path];
-            fm.historyIndex = 0;
-          }
+          fm.cache.set(fm.path, { entries: fm.entries, ts: Date.now() });
+          recordHistory();
         }
       } catch (err) {
         if (token !== fm.loadSeq) return;
-        fm.entries = [];
+        if (!hit) fm.entries = [];
         fm.error = errText(err);
       }
       fm.loading = false;
@@ -1666,6 +1622,8 @@
         const n = clip.paths.length;
         if (clip.mode === 'cut') fm.clipboard = null;
         showToast(`${clip.mode === 'cut' ? 'Moved' : 'Copied'} ${n} item${n === 1 ? '' : 's'} here.`, 'success');
+        fm.cache.delete(fm.path);
+        if (clip.mode === 'cut') fm.cache.delete(clip.base);
         await load(fm.path, { push: false });
       } catch (err) {
         showToast(errText(err), 'error', 6500);
@@ -1734,6 +1692,7 @@
         fm.selected.add(renamed);
         closeRenameModal();
         showToast(`Renamed to “${name}”.`, 'success');
+        fm.cache.delete(fm.path);
         await load(fm.path, { push: false });
       } catch (err) {
         setRenameError(errText(err));
@@ -1788,6 +1747,7 @@
         for (const p of removed) fm.selected.delete(p);
         closeDeleteModal();
         showToast(`Deleted ${paths.length} item${paths.length === 1 ? '' : 's'} on Terabox.`, 'success');
+        fm.cache.delete(fm.path);
         await load(fm.path, { push: false });
       } catch (err) {
         showToast(errText(err), 'error', 6500);
@@ -1958,7 +1918,7 @@
         closeFolderModal();
         showToast(`Created folder “${name}” on Terabox.`, 'success');
         if (fm.folderTarget === 'dest') await loadDest(fm.folderParent);
-        else await load(fm.folderParent);
+        else { fm.cache.delete(fm.folderParent); await load(fm.folderParent); }
       } catch (err) {
         setFolderError(errText(err));
       } finally {
@@ -1969,13 +1929,10 @@
 
     // ------------------------------------------------------------------ bindings
     function bind() {
-      $('tabSync').addEventListener('click', () => setView('sync'));
-      $('tabFiles').addEventListener('click', () => setView('files'));
-
       $('btnFmBack').addEventListener('click', goBack);
       $('btnFmForward').addEventListener('click', goForward);
       $('btnFmUp').addEventListener('click', goUp);
-      $('btnFmRefresh').addEventListener('click', () => load(fm.path, { push: false }));
+      $('btnFmRefresh').addEventListener('click', () => load(fm.path, { push: false, refresh: true }));
       $('btnFmNewFolder').addEventListener('click', () => openFolderModal(fm.path, 'main'));
       $('btnFmCopy').addEventListener('click', () => openDest('copy', Array.from(fm.selected)));
       $('btnFmCut').addEventListener('click', () => setClipboard('cut', Array.from(fm.selected)));
@@ -2143,25 +2100,23 @@
       });
     }
 
-    return { bind, enter, load, renderMain, places, closeDest, closeFolderModal, closeRenameModal, closeDeleteModal };
+    return { bind, enter, load, renderMain, places, invalidate: () => fm.cache.clear(), closeDest, closeFolderModal, closeRenameModal, closeDeleteModal };
   })();
 
   function setView(view) {
-    const files = view === 'files';
-    activeView = files ? 'files' : 'sync';
-    $('content').hidden = files;
-    $('filesView').hidden = !files;
-    $('tabSync').classList.toggle('active', !files);
-    $('tabFiles').classList.toggle('active', files);
-    if (files) {
-      $('tabFiles').setAttribute('aria-current', 'page');
-      $('tabSync').removeAttribute('aria-current');
-      FileManager.enter();
-    } else {
-      $('tabSync').setAttribute('aria-current', 'page');
-      $('tabFiles').removeAttribute('aria-current');
-      render();
+    activeView = view;
+    $('content').hidden = view !== 'sync';
+    $('filesView').hidden = view !== 'files';
+    $('logsView').hidden = view !== 'logs';
+    for (const [id, name] of [['tabSync', 'sync'], ['tabFiles', 'files'], ['tabLogs', 'logs']]) {
+      const el = $(id);
+      el.classList.toggle('active', name === view);
+      if (name === view) el.setAttribute('aria-current', 'page');
+      else el.removeAttribute('aria-current');
     }
+    if (view === 'files') FileManager.enter();
+    else if (view === 'logs') renderLogsPage();
+    else render();
   }
 
   // ------------------------------------------------------------------ events from Python
@@ -2181,7 +2136,6 @@
 
   // ------------------------------------------------------------------ static icons & bindings
   function injectStaticIcons() {
-    renderWordmark('TERABOX SYNC');
     $('btnSettings').innerHTML = icon('settings');
     $('btnCloseSettings').innerHTML = icon('x');
     $('btnCloseSession').innerHTML = icon('x');
@@ -2275,18 +2229,15 @@
       try { const r = await callApi('open_remote_folder'); if (r && r.error) showToast(r.error, 'error'); }
       catch (e) { showToast(errText(e), 'error'); }
     });
-    $('btnLogs').addEventListener('click', async () => {
-      try { const r = await callApi('open_logs_folder'); if (r && r.error) showToast(r.error, 'error'); }
-      catch (e) { showToast(errText(e), 'error'); }
-    });
+    for (const [id, view] of [['tabSync', 'sync'], ['tabFiles', 'files'], ['tabLogs', 'logs']]) {
+      $(id).addEventListener('click', () => setView(view));
+    }
+    $('btnExportLogsCsv').addEventListener('click', exportLogsCsv);
+    $('btnCopyLogsPage').addEventListener('click', copyActivity);
+    $('btnClearLogsPage').addEventListener('click', clearActivity);
     $('btnCopyLog').addEventListener('click', copyActivity);
     $('btnCopyErrors').addEventListener('click', copyErrors);
-    $('btnClearLog').addEventListener('click', () => {
-      if (!S || !S.logs || !S.logs.length) return;
-      logClearSeq = S.logs[S.logs.length - 1].id || Date.now();
-      logSig = '';
-      renderLogs(S);
-    });
+    $('btnClearLog').addEventListener('click', clearActivity);
 
     FileManager.bind();
 

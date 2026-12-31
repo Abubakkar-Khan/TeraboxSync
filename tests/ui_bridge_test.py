@@ -107,9 +107,11 @@ def main() -> int:
             if not cond:
                 problems.append(msg)
 
-        # 0. Clean top bar: no product wordmark/icon; three page tabs (Sync, Terabox Files, Logs).
-        expect(page.locator("#brandMark").count() == 0, "top-left brand wordmark removed")
+        # 0. Clean top bar: Nothing-style dot-matrix TERABOX SYNC title, no icon or extra copy; three page tabs.
+        expect(page.locator("#brandMark svg").get_attribute("aria-label") == "TERABOX SYNC", "topbar wordmark reads TERABOX SYNC")
+        expect(page.locator("#brandMark .wm-dot").count() > 100, f"dot-matrix wordmark rendered, got {page.locator('#brandMark .wm-dot').count()}")
         expect(page.locator(".brand-icon").count() == 0, "top-left brand icon removed")
+        expect(page.locator(".brand-sub").count() == 0, "top-left brand subtitle removed")
         expect(page.locator("#btnLogs").count() == 0, "bottom Open logs file-open button removed")
         expect(text("#tabSync") == "Sync" and "Terabox Files" in text("#tabFiles") and text("#tabLogs") == "Logs", "three page tabs")
 

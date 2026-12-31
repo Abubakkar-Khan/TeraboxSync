@@ -347,6 +347,101 @@
     });
   }
 
+  // Dot-matrix wordmark "TERABOX SYNC": dots cascade in once, then a single red
+  // signal pixel walks the word left to right and rests between sweeps (PHI WordMark).
+  const WORDMARK_GLYPHS = {
+    T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+    E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+    R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+    A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+    B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+    O: ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
+    X: ['10001', '10001', '01010', '00100', '01010', '10001', '10001'],
+    S: ['01111', '10000', '10000', '01111', '00001', '00001', '11110'],
+    Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+    N: ['10001', '11001', '10101', '10101', '10101', '10011', '10001'],
+    C: ['01110', '10001', '10000', '10000', '10000', '10001', '01110'],
+  };
+  let wordmarkTimer = 0;
+
+  function renderWordmark(text) {
+    const host = $('brandMark');
+    if (!host) return;
+    clearInterval(wordmarkTimer);
+    wordmarkTimer = 0;
+    host.classList.remove('wm-anim');
+
+    const step = 3.25;
+    const r = 1.22;
+    const pad = 1.6;
+    const wordGap = 3;
+    const placed = [];
+    let col = 0;
+    let maxCol = 0;
+    for (const ch of String(text).toUpperCase()) {
+      const rows = WORDMARK_GLYPHS[ch];
+      if (!rows) { col += wordGap; continue; }
+      for (let row = 0; row < 7; row++) {
+        for (let c = 0; c < 5; c++) {
+          if (rows[row][c] !== '1') continue;
+          placed.push({ col: col + c, row, delay: Math.round((col + c) * 11 + row * 15) });
+          if (col + c > maxCol) maxCol = col + c;
+        }
+      }
+      col += 6;
+    }
+    const width = maxCol * step + pad * 2;
+    const height = 6 * step + pad * 2;
+    placed.forEach((d) => {
+      d.cx = pad + d.col * step;
+      d.cy = pad + d.row * step;
+    });
+    const dotsSvg = placed.map((d) =>
+      `<circle class="wm-dot" cx="${d.cx.toFixed(2)}" cy="${d.cy.toFixed(2)}" r="${r}" style="fill:var(--phi-ink);--d:${d.delay}"/>`
+    ).join('');
+    host.innerHTML = `<svg width="${width.toFixed(1)}" height="${height.toFixed(1)}" viewBox="0 0 ${width.toFixed(1)} ${height.toFixed(1)}" role="img" aria-label="${esc(text)}"><title>${esc(text)}</title>${dotsSvg}</svg>`;
+    if (reduceMotion() || !placed.length) return;
+
+    // One-time dot cascade (CSS handles the stagger through --d).
+    void host.offsetWidth;
+    host.classList.add('wm-anim');
+
+    const dots = Array.from(host.querySelectorAll('.wm-dot'));
+    const ink = cssColor('--phi-ink');
+    const red = cssColor('--phi-red');
+    const span = maxCol + 1 + 20; // sweep + a quiet rest before it loops
+    let phase = 0;
+    let lit = [];
+    const clearLit = () => {
+      for (const item of lit) {
+        item.el.setAttribute('r', String(r));
+        if (item.wasRed) item.el.style.fill = ink;
+      }
+      lit = [];
+    };
+    const paint = () => {
+      clearLit();
+      const head = phase - 10;
+      if (head < 0 || head > maxCol) return;
+      const crestRow = phase % 7;
+      for (let i = 0; i < placed.length; i++) {
+        const d = placed[i];
+        if (d.col !== head && d.col !== head - 1) continue;
+        const el = dots[i];
+        const isCrest = d.col === head && d.row === crestRow;
+        const scale = isCrest ? 1.6 : d.col === head ? 1.22 : 1.08;
+        el.setAttribute('r', (r * scale).toFixed(2));
+        if (isCrest) el.style.fill = red;
+        lit.push({ el, wasRed: isCrest });
+      }
+    };
+    wordmarkTimer = setInterval(() => {
+      if (document.hidden) return;
+      phase = (phase + 1) % span;
+      paint();
+    }, 180);
+  }
+
   // ------------------------------------------------------------------ view model
   function computeView(st) {
     const setup = st.setup;
@@ -2136,6 +2231,7 @@
 
   // ------------------------------------------------------------------ static icons & bindings
   function injectStaticIcons() {
+    renderWordmark('TERABOX SYNC');
     $('btnSettings').innerHTML = icon('settings');
     $('btnCloseSettings').innerHTML = icon('x');
     $('btnCloseSession').innerHTML = icon('x');

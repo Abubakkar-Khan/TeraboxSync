@@ -90,11 +90,26 @@ svg { display: block; }
   padding: 12px var(--phi-gutter) 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  gap: 18px;
 }
 
-.topbar-right { display: flex; align-items: center; gap: 8px; }
+/* Nothing-style dot-matrix title, no icon or extra label. */
+.brand { display: flex; align-items: center; flex: none; }
+.brand-mark { display: flex; align-items: center; height: 24px; flex: none; }
+.brand-mark svg { height: 20px; width: auto; overflow: visible; }
+.brand-mark .wm-dot { transform-box: fill-box; transform-origin: center; }
+.brand-mark.wm-anim .wm-dot {
+  animation: wm-boot 460ms var(--ease-back) both;
+  animation-delay: calc(var(--d, 0) * 1ms);
+}
+@keyframes wm-boot {
+  0% { opacity: 0; transform: scale(0.15); }
+  62% { opacity: 1; transform: scale(1.22); }
+  100% { opacity: 1; transform: none; }
+}
+
+.view-tabs { margin-right: auto; }
+.topbar-right { display: flex; align-items: center; gap: 8px; flex: none; }
 
 /* Status chip with a live LED */
 .pill {

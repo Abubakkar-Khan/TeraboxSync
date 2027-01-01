@@ -17,6 +17,7 @@ human-like pace.
   - [How it checks your session](#how-it-checks-your-session)
   - [How a sync pass works](#how-a-sync-pass-works)
   - [How it checks that an upload finished](#how-it-checks-that-an-upload-finished)
+  - [How downloads work](#how-downloads-work)
   - [How sign-in works](#how-sign-in-works)
   - [Sign-in flow (sequence diagram)](#sign-in-flow-sequence-diagram)
   - [Sync flow (sequence diagram)](#sync-flow-sequence-diagram)
@@ -109,7 +110,7 @@ flowchart LR
     TERABOX["terabox.com<br/>web API and uploader"]
   end
   PROF <-->|"sign in once"| GOOGLE
-  TB <-->|"list create copy move delete upload"| TERABOX
+  TB <-->|"list create copy move delete upload download"| TERABOX
 ```
 
 The flow in plain words:
@@ -119,7 +120,8 @@ The flow in plain words:
 3. The sync engine compares your PC with its SQLite bookkeeping and with
    Terabox.
 4. The Terabox client drives a private Chrome browser to list folders, create
-   folders, delete items, and hand files to Terabox's own upload page.
+   folders, copy, move, rename, and delete items, hand files to Terabox's own
+   upload page, and fetch download links when you ask for a file.
 5. The dashboard gets state updates and shows the live progress, the file
    browser, and the activity log.
 
@@ -152,6 +154,7 @@ classDiagram
     +fm_move(paths, dest) dict
     +fm_rename(path, name) dict
     +fm_delete(paths) dict
+    +fm_download(path) dict
     +copy_text(text) dict
   }
   class SyncEngine {
@@ -161,6 +164,7 @@ classDiagram
     +request_resume()
     +request_connect()
     +request_import_session(text)
+    +fm_download(path) dict
     +snapshot() dict
     -run_pass()
     -handle_fm_command()
@@ -170,7 +174,11 @@ classDiagram
     +list_dir(path)
     +mkdir(path)
     +delete(paths)
+    +copy_paths(paths, dest)
+    +move_paths(paths, dest)
+    +rename_path(path, name)
     +upload(local, remote)
+    +download_file(path, dest_dir)
     +check_session()
   }
   class TeraboxClient {
@@ -181,6 +189,8 @@ classDiagram
     +list_dir(path)
     +filemanager(op, paths)
     +upload_file(local, remote)
+    +get_download_url(path)
+    +download_file(path, dest_dir)
     +_save_session_backup()
     +_restore_session_backup()
   }
@@ -280,6 +290,24 @@ commit). After the page reports success, the app polls the destination folder
 listing for the file name and size. Only when both match does it mark the file
 as synced in SQLite. If the check fails, the file stays pending and is retried.
 
+### How downloads work
+
+Downloads are on demand from the **Terabox Files** tab — the app never pulls
+random Terabox files down to your PC on its own.
+
+1. Select one file and click **Download**. Folders cannot be downloaded as a
+   whole from this button.
+2. The engine looks up the file in its Terabox folder to get its `fs_id`.
+3. It asks Terabox for a temporary download link (`/api/filemetas` or
+   `/api/download`) using the signed-in session.
+4. It fetches the file with that same session and saves it to your **Downloads**
+   folder. If a file with the same name is already there, it adds `(2)`, `(3)`,
+   and so on instead of overwriting it.
+5. Cookies and tokens are never written into the saved file or the log.
+
+This is also how you get back a local file you deleted after turning
+**Mirror deletions** off: the Terabox copy stays there until you download it.
+
 ### How sign-in works
 
 *Connect Terabox* starts the installed Chrome or Edge as a normal visible
@@ -333,14 +361,15 @@ sequenceDiagram
   participant UI as Dashboard
 
   W->>ENG: Folder quiet for 1.6 s
-  ENG->>ENG: Scan local folder and plan work
+  ENG->>ENG: Scan local folder, apply ignore rules, and plan work
   ENG->>DB: Read last known files
   ENG->>TB: List remote mirror folder
   TB->>WEB: /api/list
   WEB-->>TB: Remote entries
+  ENG->>ENG: Match local moves by size and SHA-256
   ENG->>DB: Save plan and emit state
-  loop Each delete and folder
-    ENG->>TB: Wait pacer gap then delete or mkdir
+  loop Each remote move, delete, and folder
+    ENG->>TB: Wait pacer gap then move, delete, or mkdir
     TB->>WEB: /api/filemanager or /api/create
   end
   loop Each changed or new file
@@ -486,7 +515,9 @@ to safe bounds, and a maximum is never saved below its minimum.
 - **Replacing a file** means removing the old Terabox copy, then uploading the
   new one. If an upload stops halfway, the file stays on your PC and retries.
 - **Ignored items:** `Thumbs.db`, `desktop.ini`, `.DS_Store`, Office lock files
-  (`~$…`), `$RECYCLE.BIN`, `System Volume Information`, symlinks, and junctions.
+  (`~$…`), `$RECYCLE.BIN`, `System Volume Information`, symlinks, junctions,
+  and anything you add to **Skip these files and folders** or to a
+  `.teraboxignore` / `.terabox-sync-ignore` file in your sync folder.
   Files still being written are picked up a moment later.
 - **Empty and large files** are handled by Terabox's own web uploader.
 - **Low PC impact:** the watcher and engine sleep when there is no work; the
@@ -544,15 +575,15 @@ terabox_sync/
   app.py          Desktop shell: pywebview window, JS bridge API, CSV export, tray, autostart, logging
   backend.py      Adapter that exposes TeraboxClient through the engine's RemoteBackend interface
   config.py       Persisted settings (config.json)
-  engine.py       Sync engine: file watcher, reconcile planner, uploads, deletes, retries, events
+  engine.py       Sync engine: file watcher, ignore rules, move detection, reconcile planner, uploads, deletes, downloads, retries, events
   paths.py        App-data and resource paths
   state.py        SQLite sync bookkeeping
-  terabox.py      Terabox client: Chrome profile, login, session check, web APIs, uploads
+  terabox.py      Terabox client: Chrome profile, login, session check, web APIs, uploads, downloads
   tray.py         System tray icon and menu
   web/            Dashboard (index.html, style.css, app.js, fonts.css - plain HTML/CSS/JS)
 tests/
-  mock_sync_test.py   17 engine scenarios against an in-memory fake Terabox
-  filemanager_test.py Request-shape tests for Terabox copy/move/rename
+  mock_sync_test.py   19 engine scenarios against an in-memory fake Terabox
+  filemanager_test.py Request-shape tests for Terabox copy/move/rename/delete
   session_test.py     Session backup, restore, and offline key-import tests
   ui_bridge_test.py   Real UI driven against a mocked pywebview bridge in Chrome
   app_smoke_test.py   Starts the real desktop window and checks UI, tray, and quit

@@ -38,6 +38,12 @@ def browser_profile_dir() -> Path:
     return d
 
 
+def downloads_dir() -> Path:
+    d = Path(os.path.expanduser("~")) / "Downloads"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def session_backup_path() -> Path:
     """Local-only backup of the signed-in Terabox cookies (never shared or committed)."""
     return app_data_dir() / "session_key.json"

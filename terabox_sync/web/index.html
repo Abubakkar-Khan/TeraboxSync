@@ -186,6 +186,7 @@
               <button class="btn btn-ghost btn-small" id="btnFmPaste" type="button" data-icon="clipboard" disabled><span>Paste</span></button>
               <button class="btn btn-ghost btn-small" id="btnFmMove" type="button" data-icon="move" disabled><span>Move</span></button>
               <button class="btn btn-ghost btn-small" id="btnFmRename" type="button" data-icon="pencil" disabled><span>Rename</span></button>
+              <button class="btn btn-ghost btn-small" id="btnFmDownload" type="button" data-icon="download" disabled><span>Download</span></button>
               <button class="btn btn-ghost btn-small danger-text" id="btnFmDelete" type="button" data-icon="trash" disabled><span>Delete</span></button>
             </div>
           </div>
@@ -256,6 +257,11 @@
 
         <div class="group-label">Sync behavior</div>
         <div class="setting-group">
+          <div class="setting-stack">
+            <div class="setting-title">Skip these files and folders</div>
+            <div class="setting-sub">One pattern per line, separated by commas. Examples: <code>*.tmp</code>, <code>node_modules</code>, <code>logs/</code>, <code>.git</code>. You can also put them in a <code>.teraboxignore</code> file inside your sync folder.</div>
+            <textarea class="text-area" id="setIgnorePatterns" rows="3" spellcheck="false" placeholder="*.tmp, node_modules, .git"></textarea>
+          </div>
           <div class="setting-row">
             <div>
               <div class="setting-title">Mirror deletions</div>

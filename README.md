@@ -40,9 +40,18 @@ human-like pace.
 - **New files go up on their own.** Usually within a few seconds of saving a file.
 - **Edited files replace the old copy.** A file that was only *touched* (same
   bytes, new time) is not uploaded again.
+- **Moves are understood.** Move or rename a file on your PC and the app moves
+  the matching file on Terabox instead of uploading it all over again. It matches
+  the file by size and a content fingerprint (SHA-256), and only moves when there
+  is one clear match.
 - **Deleted files can be mirrored too.** When *Mirror deletions* is on, deleting
   a file on your PC removes it on Terabox (it goes to the Terabox recycle bin).
-  You can turn this off in Settings.
+  Turn it **off** in Settings if you want local deletions to leave your Terabox
+  copy untouched, so you can download it later from the **Terabox Files** tab.
+- **Skip files you don't want.** Add patterns such as `*.tmp`, `node_modules`, or
+  `logs/` in Settings, or put them in a `.teraboxignore` file in your sync folder.
+- **Download anything back.** Select a file in the **Terabox Files** tab and click
+  **Download** to save it to your Downloads folder.
 - **It only deletes what it uploaded.** Files you put in the same Terabox folder
   yourself are left alone.
 - **It heals drift.** On start and on *Sync Now*, it compares your PC, its own
@@ -245,14 +254,17 @@ actions (copy, move, rename, delete) use the same worker and pause the pass at
 safe points.
 
 1. **Scan.** Walk your chosen folder. Skip system junk such as `Thumbs.db`,
-   `desktop.ini`, `.DS_Store`, `~$…` lock files, `$RECYCLE.BIN`, symlinks, and
-   junctions.
+   `desktop.ini`, `.DS_Store`, `~$…` lock files, `$RECYCLE.BIN`, symlinks,
+   junctions, and anything matching your ignore patterns or `.teraboxignore`.
 2. **Compare.** Use the SQLite bookkeeping to see what was uploaded before.
    On a verify pass (*Sync Now* or app start), also read the Terabox folder
    listing. Compare file size and modification time so a touch-only change is
    ignored.
-3. **Delete removed items** (only if *Mirror deletions* is on, and only items
-   the app uploaded itself).
+3. **Detect moves, then delete removed items.** If one file disappeared locally
+   and exactly one new file has the same size and SHA-256 content hash, the app
+   moves the Terabox file and updates SQLite — no re-upload, no delete. Other
+   missing items are deleted only if *Mirror deletions* is on, and only items
+   the app uploaded itself.
 4. **Create folders** that do not exist yet on Terabox, top-down.
 5. **Upload** new and changed files, one at a time, through the pacer.
 6. **Save bookkeeping** after each success. Emit UI state updates in a throttled
@@ -410,7 +422,7 @@ there.
 | Tab | What you can do |
 | --- | --- |
 | **Sync** | See status, live transfer animation, progress, five counters, folder paths, account connection, recent activity, and Pause / Sync Now. |
-| **Terabox Files** | Browse your Terabox drive. Double-click or Enter opens folders; Back/Forward/Up move through history; Ctrl/Shift/Ctrl+A select; Ctrl+C, Ctrl+X, Ctrl+V copy, cut, and paste; F2 renames; Del deletes. Filter by name, make folders, and refresh. Listings are cached for 30 seconds and refreshed after changes so navigation is fast. |
+| **Terabox Files** | Browse your Terabox drive. Double-click or Enter opens folders; Back/Forward/Up move through history; Ctrl/Shift/Ctrl+A select; Ctrl+C, Ctrl+X, Ctrl+V copy, cut, and paste; F2 renames; Del deletes. Select a file and click **Download** to save it to Downloads. Filter by name, make folders, and refresh. Listings are cached for 30 seconds and refreshed after changes so navigation is fast. |
 | **Logs** | Read the full activity log in a table with Time, Level, and Message. **Export CSV** saves a redacted CSV to your Downloads folder. **Copy** puts redacted text on the clipboard. **Clear** hides old entries from the view. |
 
 The **Copy errors** button appears in the Sync page when there are problems.
@@ -424,7 +436,8 @@ values, and tokens removed first.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | Terabox destination | `/TeraboxSync` | Base folder on Terabox. The mirror is `<destination>/<folder name>`. Changing it uploads to the new place from scratch; the old copy stays where it is. |
-| Mirror deletions | On | Delete the Terabox item when you delete it locally (recoverable from the Terabox recycle bin). Off means local deletions leave Terabox alone. |
+| Skip these files and folders | Empty | One pattern per line or comma-separated (`*.tmp`, `node_modules`, `logs/`, `.git`). Also reads `.teraboxignore` or `.terabox-sync-ignore` in your sync folder. |
+| Mirror deletions | On | Delete the Terabox item when you delete it locally (recoverable from the Terabox recycle bin). Off means local deletions leave Terabox alone, so you can download those files later. |
 | Minimize to system tray | On | Closing the window hides it to the tray and syncing keeps going. Off means Close quits. |
 | Start with Windows | Off | Starts quietly in the tray at Windows sign-in (per-user `HKCU\...\Run` key). |
 | Show the browser window | Off | Compatibility mode: keeps Chrome visible while syncing, in case Terabox ever blocks hidden uploads. |

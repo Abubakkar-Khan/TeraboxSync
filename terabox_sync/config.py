@@ -54,6 +54,7 @@ DEFAULTS: dict[str, Any] = {
     "local_root": "",
     "remote_base": "/TeraboxSync",
     "mirror_deletes": True,
+    "ignore_patterns": "",  # newline/comma-separated globs, matched against name or relative path
     "minimize_to_tray": True,
     "start_with_windows": False,
     "visible_browser": False,
@@ -79,6 +80,7 @@ DEFAULTS: dict[str, Any] = {
 EDITABLE_KEYS = (
     "remote_base",
     "mirror_deletes",
+    "ignore_patterns",
     "minimize_to_tray",
     "start_with_windows",
     "visible_browser",

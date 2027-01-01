@@ -977,6 +977,66 @@ def test_redact_sensitive(tmp: Path):
     check("cookie: <redacted>" in clean and "ndus=<redacted>" in clean, f"redaction markers present: {clean}")
 
 
+@test
+def test_ignore_patterns(tmp: Path):
+    h = Harness(tmp / "t_ignore")
+    h.cfg.update({"ignore_patterns": "*.tmp, node_modules, logs/"})
+    h.write("keep.txt", b"keep")
+    h.write("scratch.tmp", b"temp")
+    h.write("node_modules/lib.js", b"lib")
+    h.write("logs/run.log", b"log")
+    h.write("nested/inner.tmp", b"temp2")
+    try:
+        h.start()
+        r = h.remote_root
+        check(h.remote.content(f"{r}/keep.txt") == b"keep", "normal file uploaded")
+        check(f"{r}/scratch.tmp" not in h.remote.files, "*.tmp ignored")
+        check(f"{r}/nested/inner.tmp" not in h.remote.files, "*.tmp ignored in subfolder")
+        check(f"{r}/node_modules" not in h.remote.dirs, "node_modules folder ignored")
+        check(f"{r}/logs" not in h.remote.dirs, "logs/ folder ignored")
+        # .teraboxignore inside the sync folder also works.
+        h.write(".teraboxignore", b"*.bak\nprivate/\n")
+        h.write("notes.bak", b"backup")
+        h.write("private/secret.txt", b"secret")
+        h.pass_()
+        check(f"{r}/notes.bak" not in h.remote.files, ".teraboxignore pattern applied")
+        check(f"{r}/private" not in h.remote.dirs, ".teraboxignore folder applied")
+        # Removing patterns makes the skipped files eligible.
+        h.cfg.update({"ignore_patterns": ""})
+        h.pass_()
+        check(h.remote.content(f"{r}/scratch.tmp") == b"temp", "unignored file uploaded")
+    finally:
+        h.stop()
+
+
+@test
+def test_local_move_uses_remote_move(tmp: Path):
+    h = Harness(tmp / "t_move")
+    h.write("report.txt", b"important report data")
+    try:
+        h.start()
+        r = h.remote_root
+        check(h.remote.content(f"{r}/report.txt") == b"important report data", "initial upload")
+        before_uploads = len(h.remote.uploads)
+        before_moves = len(h.remote.move_calls)
+        before_deletes = len(h.remote.delete_calls)
+        # Move locally into a new folder.
+        src = h.local / "report.txt"
+        dst = h.local / "docs" / "report.txt"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        src.replace(dst)
+        h.pass_()
+        check(len(h.remote.move_calls) > before_moves, "remote move used")
+        check(len(h.remote.uploads) == before_uploads, "no re-upload for a move")
+        check(len(h.remote.delete_calls) == before_deletes, "no remote delete for a move")
+        check(h.remote.content(f"{r}/docs/report.txt") == b"important report data", "file at new remote path")
+        check(f"{r}/report.txt" not in h.remote.files, "old remote path gone")
+        st = h.state.get_files()
+        check("docs/report.txt" in st and "report.txt" not in st, "state updated for move")
+    finally:
+        h.stop()
+
+
 # --------------------------------------------------------------------------- runner
 def main() -> int:
     base = Path(tempfile.mkdtemp(prefix="tbsync_test_"))

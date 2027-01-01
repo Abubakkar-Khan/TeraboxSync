@@ -105,5 +105,8 @@ class TeraboxBackend:
     def rename_path(self, remote_path: str, new_name: str) -> None:
         self.client.rename_path(remote_path, new_name)
 
+    def download_file(self, remote_path: str, dest_dir: Path | str) -> dict:
+        return self.client.download_file(remote_path, dest_dir)
+
     def upload_file(self, local_path, remote_dir: str, progress_cb=None) -> RemoteEntry:
         return self.client.upload_file(local_path, remote_dir, progress_cb=progress_cb)

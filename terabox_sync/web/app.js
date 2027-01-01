@@ -1349,6 +1349,7 @@
     if (!S) return;
     const cfg = S.config;
     $('setRemoteBase').value = String(cfg.remote_base || '/TeraboxSync').replace(/^\/+/, '') || 'TeraboxSync';
+    $('setIgnorePatterns').value = String(cfg.ignore_patterns || '');
     $('setMirrorDeletes').checked = !!cfg.mirror_deletes;
     $('setTray').checked = !!cfg.minimize_to_tray;
     $('setAutostart').checked = !!cfg.start_with_windows;
@@ -1395,6 +1396,7 @@
     const raw = settingsBaseClean();
     const values = {
       remote_base: '/' + raw,
+      ignore_patterns: $('setIgnorePatterns').value.trim(),
       mirror_deletes: $('setMirrorDeletes').checked,
       minimize_to_tray: $('setTray').checked,
       start_with_windows: $('setAutostart').checked,
@@ -1602,6 +1604,8 @@
       setTool('btnFmCut', 'scissors', count ? `Cut (${count})` : 'Cut', !canAct);
       setTool('btnFmMove', 'move', count ? `Move (${count})` : 'Move', !canAct);
       setTool('btnFmRename', 'pencil', 'Rename', count !== 1 || !canAct);
+      const onlyFile = count === 1 && !(fm.entries.find((e) => (e.path || (fm.path === '/' ? '/' + e.name : fm.path + '/' + e.name)) === Array.from(fm.selected)[0]) || {}).is_dir;
+      setTool('btnFmDownload', 'download', 'Download', !onlyFile || !canAct);
       setTool('btnFmDelete', 'trash', count ? `Delete (${count})` : 'Delete', !canAct);
       setTool('btnFmPaste', 'clipboard', fm.clipboard ? `Paste (${fm.clipboard.paths.length})` : 'Paste', !fm.clipboard || fm.busy || fm.loading || !!fm.error);
       $('btnFmPaste').title = fm.clipboard ? `${clipLabel()} — paste into ${fm.path} (Ctrl+V)` : 'Copy or cut items first';
@@ -1854,6 +1858,26 @@
       }
     }
 
+    async function downloadSelected() {
+      const paths = Array.from(fm.selected);
+      if (paths.length !== 1 || fm.busy) return;
+      fm.busy = true;
+      renderMain();
+      try {
+        const res = await callApi('fm_download', paths[0]);
+        if (!res || !res.ok) {
+          showToast((res && res.error) || 'Terabox could not download that file.', 'error', 6500);
+          return;
+        }
+        showToast(`Downloaded to ${res.path || 'Downloads'}.`, 'success');
+      } catch (err) {
+        showToast(errText(err), 'error', 6500);
+      } finally {
+        fm.busy = false;
+        renderMain();
+      }
+    }
+
     // ------------------------------------------------------------------ destination picker
     async function loadDest(path) {
       const token = ++fm.dest.seq;
@@ -2034,6 +2058,7 @@
       $('btnFmPaste').addEventListener('click', pasteClipboard);
       $('btnFmMove').addEventListener('click', () => openDest('move', Array.from(fm.selected)));
       $('btnFmRename').addEventListener('click', () => { if (fm.selected.size === 1) openRenameModal(Array.from(fm.selected)[0]); });
+      $('btnFmDownload').addEventListener('click', downloadSelected);
       $('btnFmDelete').addEventListener('click', () => openDeleteModal(Array.from(fm.selected)));
       $('fmFilter').addEventListener('input', (e) => { fm.filter = e.target.value || ''; renderMain(); });
       $('btnFmOpenBrowser').addEventListener('click', async () => {
@@ -2548,7 +2573,7 @@
           showToast('This is a preview — actions are disabled in demo mode.', 'info');
           return resolve({ ok: false, error: 'Preview only.', path: target });
         }
-        if (name === 'fm_copy' || name === 'fm_move' || name === 'fm_delete' || name === 'fm_rename' || name === 'open_terabox_path') {
+        if (name === 'fm_copy' || name === 'fm_move' || name === 'fm_delete' || name === 'fm_rename' || name === 'fm_download' || name === 'open_terabox_path') {
           showToast('This is a preview — actions are disabled in demo mode.', 'info');
           return resolve({ ok: false, error: 'Preview only.' });
         }

@@ -7,6 +7,7 @@ sends commands through a thread-safe queue.
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import logging
 import os
@@ -16,6 +17,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import __version__
@@ -38,6 +40,60 @@ IGNORE_FILE_NAMES = {"desktop.ini", "thumbs.db", ".ds_store"}
 IGNORE_DIR_NAMES = {"$recycle.bin", "system volume information"}
 # Office owner/lock files ("~$document.docx") are temporary and often locked.
 IGNORE_FILE_PREFIXES = ("~$",)
+
+
+def _parse_ignore_patterns(value: str) -> list[str]:
+    out = []
+    for raw in str(value or "").replace(",", "\n").splitlines():
+        pat = raw.strip()
+        if not pat or pat.startswith("#"):
+            continue
+        out.append(pat.replace("\\", "/"))
+    return out
+
+
+def _load_ignore_patterns(root: str, configured: str = "") -> list[str]:
+    pats = _parse_ignore_patterns(configured)
+    for name in (".teraboxignore", ".terabox-sync-ignore"):
+        try:
+            p = Path(root) / name
+            if p.is_file():
+                pats.extend(_parse_ignore_patterns(p.read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            continue
+    # de-dupe while preserving order
+    seen = set()
+    out = []
+    for p in pats:
+        k = p.lower()
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(p)
+    return out
+
+
+def _is_ignored(rel: str, name: str, is_dir: bool, patterns: list[str]) -> bool:
+    if not patterns:
+        return False
+    rel_n = rel.replace("\\", "/")
+    name_n = name
+    for pat in patterns:
+        p = pat.rstrip("/")
+        if not p:
+            continue
+        # basename match
+        if fnmatch.fnmatch(name_n.lower(), p.lower()):
+            return True
+        # relative path match
+        if fnmatch.fnmatch(rel_n.lower(), p.lower()):
+            return True
+        # directory prefix match (pattern like logs/ or logs/**)
+        if is_dir and (rel_n.lower() == p.lower() or rel_n.lower().startswith(p.lower() + "/")):
+            return True
+        if p.endswith("/**") and rel_n.lower().startswith(p[:-3].lower().rstrip("/") + "/"):
+            return True
+    return False
 
 DEBOUNCE_SECONDS = 1.6
 MAX_DEBOUNCE_SECONDS = 25.0
@@ -104,10 +160,11 @@ class LocalFile:
         return self.rel.rsplit("/", 1)[-1]
 
 
-def scan_local(root: str, settle_seconds: float = 0.9) -> tuple[dict[str, LocalFile], set[str]]:
+def scan_local(root: str, settle_seconds: float = 0.9, ignore_patterns: list[str] | None = None) -> tuple[dict[str, LocalFile], set[str]]:
     """Return (files by relative path, directories as relative paths)."""
     files: dict[str, LocalFile] = {}
     dirs: set[str] = set()
+    patterns = list(ignore_patterns or [])
     now = time.time()
     stack: list[tuple[str, str]] = [("", root)]
     while stack:
@@ -121,7 +178,10 @@ def scan_local(root: str, settle_seconds: float = 0.9) -> tuple[dict[str, LocalF
                 for entry in iterator:
                     name = entry.name
                     low = name.lower()
+                    rel = f"{rel_dir}/{name}" if rel_dir else name
                     if low in IGNORE_FILE_NAMES or name.startswith(IGNORE_FILE_PREFIXES):
+                        continue
+                    if _is_ignored(rel, name, False, patterns):
                         continue
                     try:
                         if entry.is_symlink():
@@ -129,10 +189,11 @@ def scan_local(root: str, settle_seconds: float = 0.9) -> tuple[dict[str, LocalF
                         if entry.is_dir(follow_symlinks=False):
                             if low in IGNORE_DIR_NAMES:
                                 continue
+                            if _is_ignored(rel, name, True, patterns):
+                                continue
                             full = entry.path
                             if hasattr(os.path, "isjunction") and os.path.isjunction(full):
                                 continue
-                            rel = f"{rel_dir}/{name}" if rel_dir else name
                             dirs.add(rel)
                             stack.append((rel, full))
                         elif entry.is_file(follow_symlinks=False):
@@ -147,7 +208,6 @@ def scan_local(root: str, settle_seconds: float = 0.9) -> tuple[dict[str, LocalF
                                     pass
                             except OSError:
                                 continue
-                            rel = f"{rel_dir}/{name}" if rel_dir else name
                             files[rel] = LocalFile(rel, entry.path, st.st_size, st.st_mtime_ns)
                     except OSError:
                         continue
@@ -900,6 +960,9 @@ class SyncEngine:
     def fm_rename(self, path: str, new_name: str) -> dict:
         return self._fm_call("rename", path=path, new_name=new_name)
 
+    def fm_download(self, path: str) -> dict:
+        return self._fm_call("download", path=path)
+
     def _handle_fm_command(self, cmd: tuple) -> None:
         op, done, box, kwargs = cmd
         if self._stop.is_set():
@@ -995,6 +1058,15 @@ class SyncEngine:
             self.backend.rename_path(path, new_name)
             self.log("info", f"Renamed on Terabox: {path} → {new_name}")
             return {"ok": True, "name": new_name}
+        if op == "download":
+            path = normalize_remote_path(kwargs.get("path") or "")
+            if path == "/":
+                raise ValueError("Choose a file to download.")
+            from .paths import downloads_dir  # noqa: PLC0415
+
+            result = self.backend.download_file(path, downloads_dir())
+            self.log("info", f"Downloaded from Terabox: {path}")
+            return {"ok": True, **result}
         return {"ok": False, "error": "Unknown file-manager action."}
 
     def _handle_sync_now(self) -> None:
@@ -1022,6 +1094,7 @@ class SyncEngine:
         base_changed = "remote_base" in old and old.get("remote_base") != cfg["remote_base"]
         visible_changed = "visible_browser" in old and old.get("visible_browser") != cfg["visible_browser"]
         deletes_changed = "mirror_deletes" in old and old.get("mirror_deletes") != cfg["mirror_deletes"]
+        ignore_changed = "ignore_patterns" in old and old.get("ignore_patterns") != cfg.get("ignore_patterns", "")
         if root_changed:
             self._restart_watcher()
             self._retry_at = 0.0
@@ -1034,7 +1107,7 @@ class SyncEngine:
         elif base_changed and self._has_root() and self.connected and not self.paused:
             self._startup_at = 0.0
             self._queue(("run_pass", True, "reconfigure"))
-        elif deletes_changed and self._has_root() and self.connected and not self.paused:
+        elif (deletes_changed or ignore_changed) and self._has_root() and self.connected and not self.paused:
             self._queue(("run_pass", True, "reconfigure"))
         if visible_changed:
             self.backend.set_visible_browser(bool(cfg["visible_browser"]))
@@ -1228,7 +1301,8 @@ class SyncEngine:
             self.log("info", "Scanning your folder…")
 
         self._set_progress(phase="scanning", current="", file_progress=0.0, file_index=0, file_total=0)
-        local_files, local_dirs = scan_local(self._root, settle_seconds=self._settle_seconds)
+        ignore_patterns = _load_ignore_patterns(self._root, str(cfg.get("ignore_patterns", "") or ""))
+        local_files, local_dirs = scan_local(self._root, settle_seconds=self._settle_seconds, ignore_patterns=ignore_patterns)
         state_files = self.state.get_files()
         state_dirs = self.state.get_dirs()
         mirror_deletes = bool(cfg.get("mirror_deletes", True))
@@ -1293,11 +1367,63 @@ class SyncEngine:
                 )
             )
 
-        # ---- local files that were deleted ---------------------------------------
+        # ---- local files that were deleted / moved --------------------------------
+        moved_new: set[str] = set()
+        # Detect local moves/renames: same size + same content hash => remote move (no re-upload).
+        new_by_sig: dict[tuple[int, str], list[UploadTask]] = {}
+        for t in uploads:
+            if t.reason != "new":
+                continue
+            try:
+                if not t.content_hash:
+                    t.content_hash = hashes.get(t.rel) or content_hash(t.path)
+                    hashes[t.rel] = t.content_hash
+            except OSError:
+                continue
+            new_by_sig.setdefault((t.size, t.content_hash), []).append(t)
+
         for rel in sorted(state_files):
             if rel in local_files:
                 continue
             rec = state_files[rel]
+            # Move/rename detection (works even when mirror_deletes is off).
+            moved = False
+            if rec.content_hash:
+                candidates = [c for c in new_by_sig.get((rec.local_size, rec.content_hash), []) if c.rel not in moved_new]
+                if len(candidates) == 1:
+                    cand = candidates[0]
+                    try:
+                        self._ensure_dir_chain(cand.remote_dir, rc)
+                        parent = dirname_remote(rec.remote_path)
+                        src_entries = rc.get(parent, fresh=True)
+                        src_ent = src_entries.get(basename_remote(rec.remote_path)) if src_entries is not None else None
+                        if src_ent is not None and not src_ent.is_dir:
+                            dest_entries = rc.get(cand.remote_dir)
+                            dest_ent = dest_entries.get(cand.name) if dest_entries is not None else None
+                            if dest_ent is None:
+                                self._pacer.op()
+                                self.backend.move_paths([src_ent.path or rec.remote_path], cand.remote_dir)
+                                # Confirm move before updating local state.
+                                src_after = rc.get(parent, fresh=True)
+                                dst_after = rc.get(cand.remote_dir, fresh=True)
+                                dst_name_hit = dst_after.get(cand.name) if dst_after is not None else None
+                                src_gone = src_after is None or basename_remote(rec.remote_path) not in src_after
+                                if src_gone and dst_name_hit is not None and not dst_name_hit.is_dir:
+                                    self.state.remove_file(rel)
+                                    self.state.upsert_file(cand.rel, dst_name_hit.path or cand.remote_path, cand.size, cand.mtime_ns, cand.content_hash, dst_name_hit.size)
+                                    moved_new.add(cand.rel)
+                                    moved = True
+                                    self.log("info", f"Moved on Terabox: {rel} -> {cand.rel}")
+                                else:
+                                    rc.get(parent, fresh=True)
+                                    rc.get(cand.remote_dir, fresh=True)
+                    except (AuthExpired, TeraboxNetworkError, _PassInterrupted):
+                        raise
+                    except Exception as exc:
+                        logger.warning("Move detection fallback for %s: %s", rel, redact_sensitive(exc))
+            if moved:
+                continue
+
             if not mirror_deletes:
                 state_file_removals.append(rel)
                 kept_remote_logs.append(rel)
@@ -1344,6 +1470,10 @@ class SyncEngine:
         required_dirs: set[str] = {self._remote_root}
         for rel in local_dirs:
             required_dirs.add(join_remote(self._remote_root, rel))
+
+        # Drop uploads that were handled as remote moves.
+        if moved_new:
+            uploads = [u for u in uploads if u.rel not in moved_new]
 
         file_total = len(uploads)
         delete_total = len(file_deletes) + len(dir_deletes)

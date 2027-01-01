@@ -940,7 +940,8 @@ svg { display: block; }
   gap: 20px;
   padding: 13px 18px;
 }
-.setting-row + .setting-row::before {
+.setting-row + .setting-row::before,
+.setting-stack + .setting-row::before {
   content: "";
   position: absolute;
   top: 0;
@@ -949,6 +950,25 @@ svg { display: block; }
   height: 1px;
   background: var(--phi-line);
 }
+.setting-stack {
+  position: relative;
+  padding: 13px 18px;
+}
+.text-area {
+  display: block;
+  width: 100%;
+  margin-top: 9px;
+  padding: 8px 11px;
+  font: 400 12.5px/1.45 var(--phi-font-mono, ui-monospace, Consolas, monospace);
+  color: var(--phi-ink);
+  background: var(--phi-paper);
+  border: 1px solid var(--phi-line);
+  border-radius: 8px;
+  resize: vertical;
+  min-height: 64px;
+}
+.text-area:focus { outline: 0; border-color: var(--phi-ink); }
+.text-area::placeholder { color: var(--phi-gray); }
 .setting-title { font: 500 14px/1.3 var(--phi-font-sans); letter-spacing: -0.005em; color: var(--phi-ink); }
 .setting-sub {
   margin-top: 3px;

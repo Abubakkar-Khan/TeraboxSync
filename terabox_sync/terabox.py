@@ -14,6 +14,7 @@ Design
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -1052,6 +1053,95 @@ class TeraboxClient:
                 raise TeraboxApiError(_message(data) or f"Terabox could not finish the task ({status}).")
             raise TeraboxApiError(_message(data) or f"Terabox task failed (error {code}).", code)
         raise TeraboxError("Timed out waiting for Terabox to finish the task.")
+
+    def get_download_url(self, remote_path: str) -> str:
+        """Return a direct download URL for a remote file (best-effort)."""
+        remote_path = normalize_remote_path(remote_path)
+        if remote_path == "/":
+            raise TeraboxApiError("Choose a file to download.")
+        parent, name = remote_path.rsplit("/", 1)
+        entries = self.list_dir(parent or "/", page_limit=100)
+        hit = None
+        for e in entries:
+            if e.name == name:
+                hit = e
+                break
+        if hit is None or hit.is_dir:
+            raise RemoteNotFound(f"File not found on Terabox: {remote_path}")
+        fid = hit.fs_id or 0
+
+        candidates: list[tuple[str, dict[str, str]]] = []
+        target = json.dumps([remote_path], ensure_ascii=False)
+        candidates.append(("/api/filemetas", {"dlink": "1", "target": target}))
+        if fid:
+            candidates.extend([
+                ("/api/download", {"type": "dlink", "fidlist": f"[{fid}]", "path": remote_path}),
+                ("/api/filemetas", {"dlink": "1", "target": target, "fsids": f"[{fid}]"}),
+            ])
+        last_msg = "Terabox did not return a download link."
+        for endpoint, params in candidates:
+            try:
+                data = self._api(endpoint, params=params)
+            except (AuthExpired, TeraboxNetworkError):
+                raise
+            except Exception as exc:
+                last_msg = redact_sensitive(str(exc))
+                continue
+            code = _errno(data)
+            if code == -6:
+                raise AuthExpired(ERRNO_TEXT[-6], code)
+            if code not in (0, None):
+                last_msg = _message(data) or ERRNO_TEXT.get(code) or last_msg
+                continue
+            # Collect possible response shapes.
+            pools: list[Any] = []
+            for key in ("dlink", "download", "link", "list", "info"):
+                val = data.get(key)
+                if val is not None:
+                    pools.append(val)
+            for pool in pools:
+                items = pool if isinstance(pool, list) else [pool]
+                for item in items:
+                    if isinstance(item, str) and item.startswith("http"):
+                        return html.unescape(item)
+                    if isinstance(item, dict):
+                        for key in ("dlink", "download", "link", "url"):
+                            val = item.get(key)
+                            if isinstance(val, str) and val.startswith("http"):
+                                return html.unescape(val)
+        raise TeraboxApiError(last_msg)
+
+    def download_file(self, remote_path: str, dest_dir: Path | str) -> dict:
+        """Download a remote file into dest_dir; returns {path, size}."""
+        url = self.get_download_url(remote_path)
+        bad = '<>:"/\\|?*'
+        name = "".join(("_" if c in bad or ord(c) < 32 else c) for c in remote_path.rsplit("/", 1)[-1]).strip(" .") or "download"
+        out_dir = Path(dest_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        target = out_dir / name
+        # Avoid overwriting an existing download.
+        stem, suffix = target.stem, target.suffix
+        n = 2
+        while target.exists():
+            target = out_dir / f"{stem} ({n}){suffix}"
+            n += 1
+        headers = {"Referer": BASE_URL + "/", "User-Agent": "Mozilla/5.0"}
+        try:
+            resp = self._ctx.request.get(url, headers=headers, timeout=180000)
+            if resp.status in (401, 403):
+                raise AuthExpired("Your Terabox session has expired. Please reconnect your account.")
+            if resp.status >= 400:
+                raise TeraboxError(f"Terabox download failed (HTTP {resp.status}).")
+            body = resp.body()
+        except (AuthExpired, TeraboxError):
+            raise
+        except Exception as exc:
+            raise TeraboxNetworkError(
+                "Network error while downloading from Terabox. Check your internet connection. "
+                f"({redact_sensitive(exc)})"
+            ) from exc
+        target.write_bytes(body)
+        return {"path": str(target), "size": len(body)}
 
     def delete_paths(self, remote_paths: list[str]) -> None:
         """Delete remote files/folders (Terabox moves them to its recycle bin)."""

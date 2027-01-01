@@ -481,6 +481,9 @@ class Api:
     def fm_rename(self, path: Any, new_name: Any) -> dict:
         return self._app.engine.fm_rename(str(path or ""), str(new_name or ""))
 
+    def fm_download(self, path: Any) -> dict:
+        return self._app.engine.fm_download(str(path or ""))
+
     def open_terabox_path(self, path: Any) -> dict:
         raw = str(path or "/").strip() or "/"
         encoded = urllib.parse.quote(raw if raw.startswith("/") else "/" + raw, safe="/")
